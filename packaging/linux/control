@@ -1,0 +1,9 @@
+Package: abarrotes-el-profe-pos
+Version: 1.0.0
+Section: misc
+Priority: optional
+Architecture: amd64
+Maintainer: Miguel Osvaldo Garcia Montoya <mignareality@gmail.com>
+Description: Ecosistema POS, Inventario Multi-Unidad, Creditos NFC y Panel Administrativo
+ Aplicacion nativa ultraligera offline-first en red local LAN para Abarrotes el Profe.
+ Incluye SQLite WAL embebido, reportes PDF/Excel y acceso LAN desde navegadores.
