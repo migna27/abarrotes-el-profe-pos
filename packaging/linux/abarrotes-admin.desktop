@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Abarrotes el Profe - Panel Administrativo
+Comment=Reportes PDF/Excel, Inventario Multi-Unidad y Reglas Globales
+Exec=/usr/bin/abarrotes-admin
+Terminal=false
+Type=Application
+Categories=Office;Finance;

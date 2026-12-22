@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Abarrotes el Profe - Terminal POS
+Comment=Punto de Venta Ágil, Inventario y Créditos NFC (Offline LAN)
+Exec=/usr/bin/abarrotes-pos
+Terminal=false
+Type=Application
+Categories=Office;Finance;

@@ -2,14 +2,49 @@
 
 Ecosistema modular **Offline-First en Red Local (LAN)** con **ejecutables nativos ultraligeros de escritorio (Windows y Linux)** y acceso simultáneo desde navegadores en la misma red local (cajas secundarias, tablets o dispositivos móviles).
 
-Diseñado conforme a la **Especificación de Requisitos de Software (ERS — RUP / ISO/IEC/IEEE 29148:2018)** para **Abarrotes el Profe** (Comercio Mixto: Ferretería y Abarrotes/Tienda).
+Desarrollado conforme a la **Especificación de Requisitos de Software (ERS — RUP / ISO/IEC/IEEE 29148:2018)** para **Abarrotes el Profe** (Comercio Mixto: Ferretería y Abarrotes/Tienda — Guaymas, Sonora).
 
-## Características Principales
+## Instalación Rápida (PC Principal)
 
-- **Ejecutable Nativo Ultraligero (~12 MB, < 35 MB RAM)**: Binario único en Go + WebView2 nativo en Windows (`AbarrotesElProfe-POS.exe` y `AbarrotesElProfe-Admin.exe`) con instalador `Setup.exe` (NSIS) y paquete `.deb` para Linux, ideal para computadoras de bajos recursos sin el consumo excesivo de Electron.
-- **Operación 100% Offline en Red LAN (`RF-01`)**: Base de datos centralizada **SQLite 3 en modo WAL** con transacciones atómicas ACID (`RD-01`) y sincronización en vivo (SSE) entre Terminal 1 (Ferretería), Terminal 2 (Abarrotes) y Panel Administrativo.
-- **Venta Ágil Multi-Unidad y Fraccionaria (`RF-04`, `RF-05`)**: Soporte para piezas, metros, kilogramos, gramos, centímetros, litros, cajas, paquetes y bultos; cobro en efectivo, tarjeta bancaria **sin voucher obligatorio (`RN-02`)** y pagos mixtos.
-- **Créditos con Tarjetas NFC y Seguridad (`RF-07`..`RF-12`)**: Identificación por UID minimalista (`RN-07`), límites personalizados, alertas de morosidad, cargo parametrizable por olvido de tarjeta (`$20 MXN` inicial), bloqueo automático de productos restringidos (ej. cigarros) con liberación puntual auditada mediante **Tarjeta NFC Maestra (`MASTER-99`)**, abonos parciales/totales y reposición con revocación permanente de UID.
-- **Corte de Caja Ciego (`RF-03`, `RN-08`)** y comprobantes térmicos de 58mm/80mm (`RD-03`).
-- **Panel Administrativo Externo Aislado (`RD-02`, `RF-15`, `RF-16`)**: Reportes financieros y gráficas interactivas, exportación nativa a **PDF** y **Excel (`.xlsx` / `.csv`)**, configuración dinámica de reglas en caliente y respaldos automáticos diarios (`RNF-04`).
-- **Arquitectura API-Ready (`RF-17`, `RN-10`)**: Capa REST de solo lectura autenticada por token con especificación OpenAPI 3.0 para futuro bot de consultas.
+Descarga el instalador correspondiente desde [**GitHub Releases (`v1.0.0`)**](https://github.com/migna27/abarrotes-el-profe-pos/releases/tag/v1.0.0):
+
+- **Windows (Recomendado):** `AbarrotesElProfe-Setup-v1.0.0.exe` (Instalador en español con accesos directos para **Terminal POS**, **Panel Administrativo** y **Servidor LAN**).
+- **Windows Portable:** `AbarrotesElProfe-Portable-Win64-v1.0.0.zip`.
+- **Linux (Debian / Ubuntu):** `abarrotes-el-profe-pos_1.0.0_amd64.deb` (`sudo dpkg -i ...`).
+
+Consulta la guía completa de despliegue en red LAN, lectores USB HID NFC/códigos de barras y credenciales iniciales en [`docs/ARQUITECTURA_Y_MANUAL.md`](docs/ARQUITECTURA_Y_MANUAL.md).
+
+## Stack Tecnológico (Ultraligero para Bajos Recursos)
+
+- **Backend / Host nativo:** Go 1.26 (`CGO_ENABLED=0`, binario estático único, < 35 MB RAM en reposo).
+- **Ventana nativa de escritorio:** Windows WebView2 (`go-webview2`) con respaldo automático a Edge/Chrome `--app`.
+- **Frontend embebido:** Vite + TypeScript + Vanilla CSS Fluent UI (**36 KB comprimidos**, cero CDNs externos, 100% offline).
+- **Base de datos centralizada:** SQLite 3 (`modernc.org/sqlite`) en modo **WAL** con mutex ACID y respaldos automáticos diarios (`VACUUM INTO`).
+- **Reportes nativos:** PDF (`go-pdf/fpdf`), Excel multi-hoja `.xlsx` (`excelize/v2`) y CSV UTF-8 BOM.
+- **Seguridad:** PINs cifrados con `bcrypt`, sesiones persistidas y RBAC estricto aislando el Panel Administrativo (`RD-02`).
+
+## Ramas del Repositorio
+
+- `main` — Versión estable verificada (`v1.0.0`).
+- `chore/baseline` — Estructura base, licencia MIT y `.gitignore`.
+- `feat/core-db-auth-backups` — Esquema SQLite WAL, semilla ERS, bcrypt RBAC y respaldos automáticos.
+- `feat/pos-engine-nfc-shifts` — Catálogo multi-unidad, corte de caja ciego, cobro ágil, créditos NFC, Tarjeta Maestra y API SSE.
+- `feat/admin-reports-readonly-api` — Panel Admin aislado, reportes PDF/Excel/CSV y API-Ready solo lectura (OpenAPI 3.0).
+- `feat/fluent-ui-pos-and-admin` — Interfaces `GUI-01`..`GUI-09`, lector USB HID y Simulador NFC.
+- `feat/desktop-shell-and-installers` — Ejecutables nativos Windows/Linux, instalador NSIS `.exe`, paquete `.deb` y CI GitHub Actions.
+- `test/ers-verification-and-fixes` — Suite automatizada ERS (`go test`), verificación E2E y documentación técnica.
+
+## Compilación y Pruebas desde Código Fuente
+
+```bash
+# Ejecutar pruebas automatizadas de verificación ERS
+go test -v ./...
+
+# Compilar frontend, binarios Windows/Linux e instaladores (.exe NSIS + .deb)
+bash scripts/build-release.sh
+```
+
+## Documentación
+
+- [`docs/ARQUITECTURA_Y_MANUAL.md`](docs/ARQUITECTURA_Y_MANUAL.md) — Arquitectura, despliegue LAN, uso de hardware USB NFC y credenciales demo.
+- [`docs/MATRIZ_TRAZABILIDAD_ERS.md`](docs/MATRIZ_TRAZABILIDAD_ERS.md) — Cobertura de `RF-01`..`RF-17`, `RD-01`..`RD-04`, `RN-01`..`RN-10` y `RNF`.
