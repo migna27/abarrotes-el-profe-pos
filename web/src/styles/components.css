@@ -754,16 +754,28 @@
 /* KPI Grid & Gráficas (GUI-07) */
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 14px;
+}
+
+@media (max-width: 900px) {
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .kpi-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .kpi-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding: 14px;
+  padding: 13px 15px;
   box-shadow: var(--shadow-sm);
 }
 
@@ -810,14 +822,14 @@
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 th {
   text-align: left;
-  padding: 9px 10px;
+  padding: 8px 8px;
   border-bottom: 1px solid var(--border-strong);
-  font-size: 11px;
+  font-size: 10.5px;
   text-transform: uppercase;
   letter-spacing: 0.03em;
   color: var(--text-secondary);
@@ -826,7 +838,7 @@ th {
 }
 
 td {
-  padding: 9px 10px;
+  padding: 8px 8px;
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: middle;
 }
@@ -912,26 +924,30 @@ tr:hover td {
   color: #0f172a;
 }
 
-/* Toasts */
+/* Toasts (centrados arriba bajo la barra para nunca tapar el Simulador NFC) */
 .toast-container {
   position: fixed;
-  bottom: 18px;
-  right: 18px;
+  top: 62px;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 8px;
   z-index: 200;
+  pointer-events: none;
 }
 
 .toast {
   background: var(--bg-topbar);
   color: #fff;
-  padding: 10px 14px;
+  padding: 9px 16px;
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-md);
   font-size: 12.5px;
-  font-weight: 500;
-  max-width: 340px;
+  font-weight: 600;
+  max-width: 460px;
+  pointer-events: auto;
 }
 
 .toast.error { background: var(--accent-danger); }

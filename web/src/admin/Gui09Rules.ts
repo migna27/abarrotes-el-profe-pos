@@ -136,7 +136,7 @@ export function renderGui09Rules(state: RulesViewState): string {
 
   <div class="two-col" style="margin-top:14px;">
     <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;margin-bottom:10px;">
         <strong style="font-size:14px;">Operadores y Usuarios (${state.users.length})</strong>
         <button type="button" class="btn btn-sm btn-primary" id="btn-new-user">+ Nuevo Usuario</button>
       </div>
@@ -158,7 +158,7 @@ export function renderGui09Rules(state: RulesViewState): string {
     </div>
 
     <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;margin-bottom:10px;">
         <strong style="font-size:14px;">Respaldos Atómicos SQLite (RNF-04)</strong>
         <button type="button" class="btn btn-sm btn-success" id="btn-create-backup">Crear Respaldo Ahora</button>
       </div>

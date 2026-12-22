@@ -140,7 +140,7 @@ export function renderGui02CatalogCart(state: CatalogViewState): string {
       </div>
 
       <div style="display:flex;gap:8px;margin-bottom:10px;">
-        <input id="pos-search" class="input" placeholder="Buscar SKU, código de barras o producto (F2)..." value="${esc(state.searchQuery)}" />
+        <input id="pos-search" class="input" placeholder="Buscar SKU o producto (F2)..." value="${esc(state.searchQuery)}" />
         <div class="segmented">
           <button type="button" class="seg-btn ${state.viewMode === 'grid' ? 'active' : ''}" data-vmode="grid" title="Vista cuadrícula">⊞</button>
           <button type="button" class="seg-btn ${state.viewMode === 'list' ? 'active' : ''}" data-vmode="list" title="Vista lista">☰</button>

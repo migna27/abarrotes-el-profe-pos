@@ -46,15 +46,15 @@ export function renderGui01Login(state: LoginViewState): string {
   ${state.error ? `<div class="alert alert-danger" style="max-width:1020px;margin:0 auto 12px;">${esc(state.error)}</div>` : ''}
 
   <div class="login-grid">
-    <div class="card" style="display:flex;flex-direction:column;gap:16px;">
+    <div class="card" style="display:flex;flex-direction:column;gap:12px;padding:14px;">
       <div>
-        <div style="font-weight:700;font-size:13px;margin-bottom:8px;">1. Seleccionar Terminal de Mostrador</div>
+        <div style="font-weight:700;font-size:13px;margin-bottom:6px;">1. Seleccionar Terminal de Mostrador</div>
         <div class="option-grid">
-          <button type="button" class="option-tile ${state.terminalId === 'TERM-1' ? 'selected' : ''}" data-term="TERM-1">
+          <button type="button" class="option-tile ${state.terminalId === 'TERM-1' ? 'selected' : ''}" style="padding:10px;" data-term="TERM-1">
             <div style="font-weight:700;">Terminal 1: Ferretería</div>
             <div style="font-size:11.5px;color:var(--text-secondary);">Filtro inicial en ferretería y venta fraccionaria (m, kg, L)</div>
           </button>
-          <button type="button" class="option-tile ${state.terminalId === 'TERM-2' ? 'selected' : ''}" data-term="TERM-2">
+          <button type="button" class="option-tile ${state.terminalId === 'TERM-2' ? 'selected' : ''}" style="padding:10px;" data-term="TERM-2">
             <div style="font-weight:700;">Terminal 2: Abarrotes</div>
             <div style="font-size:11.5px;color:var(--text-secondary);">Filtro inicial en tienda de abarrotes de alta rotación</div>
           </button>
@@ -62,14 +62,14 @@ export function renderGui01Login(state: LoginViewState): string {
       </div>
 
       <div>
-        <div style="font-weight:700;font-size:13px;margin-bottom:8px;">2. Seleccionar Cajero Responsable (${state.operators.length} registrados)</div>
+        <div style="font-weight:700;font-size:13px;margin-bottom:6px;">2. Seleccionar Cajero Responsable (${state.operators.length} registrados)</div>
         <div class="option-grid">${opsHTML || '<div style="color:var(--text-muted);">Cargando operadores...</div>'}</div>
       </div>
 
       <div>
-        <div style="font-weight:700;font-size:13px;margin-bottom:8px;">3. Fondo Inicial de Efectivo en Cajón (MXN)</div>
-        <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
-          <input id="login-float" type="number" step="1" min="0" class="input tabular" style="font-size:18px;font-weight:700;" value="${esc(state.openingCash)}" />
+        <div style="font-weight:700;font-size:13px;margin-bottom:6px;">3. Fondo Inicial de Efectivo en Cajón (MXN)</div>
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
+          <input id="login-float" type="number" step="1" min="0" class="input tabular" style="font-size:17px;font-weight:700;padding:6px 10px;" value="${esc(state.openingCash)}" />
           <span style="font-weight:700;color:var(--text-secondary);">MXN</span>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:6px;">${floatPresets}</div>
