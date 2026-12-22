@@ -70,25 +70,30 @@ type Server struct {
 	pos     *service.POSService
 	credits *service.CreditService
 	rules   *service.RulesService
+	reports *service.ReportService
 	sse     *SSEBroker
 }
 
 func NewServer(cfg *config.Config, database *db.Database, backups *db.BackupManager) *Server {
+	cat := service.NewCatalogService(database)
+	cred := service.NewCreditService(database)
+	sh := service.NewShiftService(database)
 	return &Server{
 		cfg:     cfg,
 		db:      database,
 		backups: backups,
 		auth:    service.NewAuthService(database),
-		shifts:  service.NewShiftService(database),
-		catalog: service.NewCatalogService(database),
+		shifts:  sh,
+		catalog: cat,
 		pos:     service.NewPOSService(database),
-		credits: service.NewCreditService(database),
+		credits: cred,
 		rules:   service.NewRulesService(database),
+		reports: service.NewReportService(database, cat, cred, sh),
 		sse:     NewSSEBroker(),
 	}
 }
 
-// Handler constructs the HTTP router with LAN CORS, SSE, POS endpoints, and embedded UI.
+// Handler constructs the HTTP router with LAN CORS, SSE, POS endpoints, Admin panel, Read-Only API, and embedded UI.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
@@ -97,6 +102,12 @@ func (s *Server) Handler() http.Handler {
 
 	// POS & Shared endpoints
 	s.registerPOSRoutes(mux)
+
+	// External Admin panel endpoints (strictly ADMIN role — RD-02)
+	s.registerAdminRoutes(mux)
+
+	// API-Ready Read-Only integration layer (strictly GET-only + token — RF-17 / RN-10)
+	s.registerReadOnlyRoutes(mux)
 
 	// Embedded SPA frontend (offline-first, supports /pos and /admin routes).
 	distFS, err := fs.Sub(ui.Dist, "dist")
