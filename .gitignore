@@ -1,0 +1,33 @@
+# Binaries & release artifacts
+/dist/
+/bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.deb
+*.zip
+
+# Go test & coverage
+*.test
+*.out
+coverage.html
+
+# Frontend build & dependencies
+web/node_modules/
+internal/ui/dist/*
+!internal/ui/dist/.gitkeep
+
+# Local SQLite databases & runtime data
+*.db
+*.db-shm
+*.db-wal
+backups/
+logs/
+data/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
