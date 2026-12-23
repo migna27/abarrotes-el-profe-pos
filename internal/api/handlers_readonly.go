@@ -114,8 +114,8 @@ func (s *Server) handleReadOnlyOpenAPI(w http.ResponseWriter, r *http.Request) {
 	spec := map[string]any{
 		"openapi": "3.0.3",
 		"info": map[string]any{
-			"title":       "Abarrotes el Profe — API-Ready Solo Lectura (RF-17)",
-			"version":     "1.0.0",
+			"title":       "API Solo Lectura",
+			"version":     "1.1.0",
 			"description": "Endpoints desacoplados de consulta estrictamente de solo lectura (RN-10) para futuro bot de WhatsApp/Telegram/Web. Requiere header X-API-Token.",
 		},
 		"paths": map[string]any{

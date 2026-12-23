@@ -32,7 +32,7 @@ func nextShiftFolioTx(ctx context.Context, tx *sql.Tx) (string, error) {
 		return "", err
 	}
 	year := time.Now().Year()
-	return fmt.Sprintf("CRT-%d-%04d", year, 892+maxID), nil
+	return fmt.Sprintf("CRT-%d-%04d", year, 1+maxID), nil
 }
 
 // OpenShift starts a new audited cashier shift on the given terminal (CU-01).
@@ -124,7 +124,7 @@ func (s *ShiftService) GetCurrentShift(ctx context.Context, terminalID string, u
 SELECT sh.id, sh.folio, sh.terminal_id, sh.user_id, u.name, u.code, sh.opened_at, sh.closed_at, sh.status,
        sh.opening_cash, sh.expected_cash, sh.declared_cash, sh.cash_difference, sh.difference_status,
        sh.cash_sales_total, sh.card_sales_total, sh.credit_sales_total, sh.cash_abonos_total, sh.card_abonos_total,
-       sh.declared_vouchers, sh.notes
+       sh.cash_entries_total, sh.cash_exits_total, sh.declared_vouchers, sh.notes
 FROM shifts sh
 JOIN users u ON u.id = sh.user_id
 WHERE sh.terminal_id = ? AND sh.status = 'OPEN'
@@ -132,7 +132,7 @@ ORDER BY sh.id DESC LIMIT 1`, terminalID).
 		Scan(&sh.ID, &sh.Folio, &sh.TerminalID, &sh.UserID, &sh.UserName, &sh.UserCode, &sh.OpenedAt, &closedAt, &sh.Status,
 			&sh.OpeningCash, &expected, &declared, &diff, &diffStatus,
 			&sh.CashSalesTotal, &sh.CardSalesTotal, &sh.CreditSalesTotal, &sh.CashAbonosTotal, &sh.CardAbonosTotal,
-			&sh.DeclaredVouchers, &sh.Notes)
+			&sh.CashEntriesTotal, &sh.CashExitsTotal, &sh.DeclaredVouchers, &sh.Notes)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNoActiveShift
@@ -142,7 +142,7 @@ ORDER BY sh.id DESC LIMIT 1`, terminalID).
 	_ = s.database.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM sales WHERE shift_id = ? AND status = 'COMPLETED'`, sh.ID).Scan(&sh.SalesCount)
 	_ = s.database.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM credit_payments WHERE shift_id = ?`, sh.ID).Scan(&sh.AbonosCount)
 
-	// Strictly enforce RN-08: NEVER leak expected cash or totals while shift is OPEN in POS!
+	// Strictly enforce blind closeout: NEVER leak expected cash or monetary totals while shift is OPEN!
 	if !includeSensitive && sh.Status == domain.ShiftOpen {
 		sh.ExpectedCash = nil
 		sh.CashSalesTotal = 0
@@ -150,6 +150,8 @@ ORDER BY sh.id DESC LIMIT 1`, terminalID).
 		sh.CreditSalesTotal = 0
 		sh.CashAbonosTotal = 0
 		sh.CardAbonosTotal = 0
+		sh.CashEntriesTotal = 0
+		sh.CashExitsTotal = 0
 	} else if expected.Valid {
 		v := domain.RoundCents(expected.Float64)
 		sh.ExpectedCash = &v
@@ -173,6 +175,83 @@ ORDER BY sh.id DESC LIMIT 1`, terminalID).
 	return &sh, nil
 }
 
+// RegisterCashMovement records a manual cash drawer entry (F7 ENTRADA) or withdrawal/expense (F8 SALIDA).
+func (s *ShiftService) RegisterCashMovement(ctx context.Context, session *domain.Session, movType string, amount float64, reason string) (*domain.CashMovement, error) {
+	if session.ShiftID == nil {
+		return nil, ErrNoActiveShift
+	}
+	movType = strings.ToUpper(strings.TrimSpace(movType))
+	if movType != "ENTRADA" && movType != "SALIDA" {
+		return nil, errors.New("el tipo de movimiento debe ser ENTRADA o SALIDA")
+	}
+	amt := domain.RoundCents(amount)
+	if amt <= 0 {
+		return nil, errors.New("el monto debe ser mayor a 0")
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return nil, errors.New("el motivo o comentario es obligatorio")
+	}
+	now := time.Now().Format(time.RFC3339)
+	var cm domain.CashMovement
+	err := s.database.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		var status string
+		if err := tx.QueryRowContext(ctx, `SELECT status FROM shifts WHERE id = ?`, *session.ShiftID).Scan(&status); err != nil || status != domain.ShiftOpen {
+			return ErrNoActiveShift
+		}
+		res, err := tx.ExecContext(ctx, `
+INSERT INTO cash_movements (shift_id, terminal_id, user_id, type, amount, reason, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)`, *session.ShiftID, session.TerminalID, session.UserID, movType, amt, reason, now)
+		if err != nil {
+			return err
+		}
+		id, _ := res.LastInsertId()
+		cm = domain.CashMovement{
+			ID:         id,
+			ShiftID:    *session.ShiftID,
+			TerminalID: session.TerminalID,
+			UserID:     session.UserID,
+			UserName:   session.UserName,
+			Type:       movType,
+			Amount:     amt,
+			Reason:     reason,
+			CreatedAt:  now,
+		}
+		_, _ = tx.ExecContext(ctx, `
+INSERT INTO audit_logs (event_type, terminal_id, actor_user_id, amount, details, created_at)
+VALUES (?, ?, ?, ?, ?, ?)`,
+			"MOVIMIENTO_CAJA_"+movType, session.TerminalID, session.UserID, amt, reason, now)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &cm, nil
+}
+
+// ListCashMovements returns F7/F8 drawer movements for the given shift.
+func (s *ShiftService) ListCashMovements(ctx context.Context, shiftID int64) ([]domain.CashMovement, error) {
+	rows, err := s.database.SQL.QueryContext(ctx, `
+SELECT m.id, m.shift_id, m.terminal_id, m.user_id, u.name, m.type, m.amount, m.reason, m.created_at
+FROM cash_movements m
+JOIN users u ON u.id = m.user_id
+WHERE m.shift_id = ?
+ORDER BY m.id DESC`, shiftID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.CashMovement
+	for rows.Next() {
+		var m domain.CashMovement
+		if err := rows.Scan(&m.ID, &m.ShiftID, &m.TerminalID, &m.UserID, &m.UserName, &m.Type, &m.Amount, &m.Reason, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 type CloseShiftInput struct {
 	DeclaredCash     float64 `json:"declared_cash"`
 	DeclaredVouchers int     `json:"declared_vouchers"`
@@ -180,8 +259,8 @@ type CloseShiftInput struct {
 	Notes            string  `json:"notes"`
 }
 
-// CloseBlindShift executes a blind cash closeout (RF-03, RN-08, RN-09, CU-02).
-// Only cash sales and cash abonos contribute to expected cash in the drawer; credit sales do NOT.
+// CloseBlindShift executes a blind cash closeout.
+// Expected cash = opening + net cash sales + cash abonos + F7 entries - F8 exits.
 func (s *ShiftService) CloseBlindShift(ctx context.Context, shiftID int64, session *domain.Session, in CloseShiftInput) (*domain.Shift, error) {
 	if in.HasPendingCart {
 		return nil, ErrPendingCart
@@ -211,7 +290,6 @@ WHERE sh.id = ?`, shiftID).
 			return errors.New("este turno ya fue cerrado previamente")
 		}
 
-		// Recompute strictly from committed transactions (RN-09 separation of cash flow vs AR).
 		var cashSalesNet, cardSales, creditSales float64
 		var salesCount int
 		if err := tx.QueryRowContext(ctx, `
@@ -232,13 +310,24 @@ FROM credit_payments WHERE shift_id = ?`, shiftID).
 			return err
 		}
 
+		var cashEntries, cashExits float64
+		if err := tx.QueryRowContext(ctx, `
+SELECT COALESCE(SUM(CASE WHEN type = 'ENTRADA' THEN amount ELSE 0 END), 0),
+       COALESCE(SUM(CASE WHEN type = 'SALIDA' THEN amount ELSE 0 END), 0)
+FROM cash_movements WHERE shift_id = ?`, shiftID).
+			Scan(&cashEntries, &cashExits); err != nil {
+			return err
+		}
+
 		cashSalesNet = domain.RoundCents(cashSalesNet)
 		cardSales = domain.RoundCents(cardSales)
 		creditSales = domain.RoundCents(creditSales)
 		cashAbonos = domain.RoundCents(cashAbonos)
 		cardAbonos = domain.RoundCents(cardAbonos)
+		cashEntries = domain.RoundCents(cashEntries)
+		cashExits = domain.RoundCents(cashExits)
 
-		expectedCash := domain.RoundCents(opening + cashSalesNet + cashAbonos)
+		expectedCash := domain.RoundCents(opening + cashSalesNet + cashAbonos + cashEntries - cashExits)
 		diff := domain.RoundCents(declaredCash - expectedCash)
 		diffStatus := "EXACTO"
 		if diff < -0.009 {
@@ -253,24 +342,23 @@ UPDATE shifts
 SET closed_at = ?, status = 'CLOSED', expected_cash = ?, declared_cash = ?,
     cash_difference = ?, difference_status = ?, cash_sales_total = ?, card_sales_total = ?,
     credit_sales_total = ?, cash_abonos_total = ?, card_abonos_total = ?,
+    cash_entries_total = ?, cash_exits_total = ?,
     declared_vouchers = ?, notes = ?
 WHERE id = ?`,
 			now, expectedCash, declaredCash, diff, diffStatus,
 			cashSalesNet, cardSales, creditSales, cashAbonos, cardAbonos,
-			in.DeclaredVouchers, notes, shiftID); err != nil {
+			cashEntries, cashExits, in.DeclaredVouchers, notes, shiftID); err != nil {
 			return err
 		}
 
-		// Detach shift from sessions cleanly.
 		_, _ = tx.ExecContext(ctx, `UPDATE sessions SET shift_id = NULL WHERE shift_id = ?`, shiftID)
 
-		// Log discrepancy in audit log if any shortage/overage occurs.
 		if diffStatus != "EXACTO" {
 			_, _ = tx.ExecContext(ctx, `
 INSERT INTO audit_logs (event_type, terminal_id, actor_user_id, reference_folio, amount, details, created_at)
 VALUES ('CORTE_CIEGO_DIFERENCIA', ?, ?, ?, ?, ?, ?)`,
 				term, session.UserID, folio, diff,
-				fmt.Sprintf("Corte ciego cerrado con %s de $%.2f (Esperado: $%.2f, Contado: $%.2f)", diffStatus, diff, expectedCash, declaredCash), now)
+				fmt.Sprintf("Corte cerrado con %s de $%.2f (Esperado: $%.2f, Contado: $%.2f)", diffStatus, diff, expectedCash, declaredCash), now)
 		}
 
 		result = domain.Shift{
@@ -293,6 +381,8 @@ VALUES ('CORTE_CIEGO_DIFERENCIA', ?, ?, ?, ?, ?, ?)`,
 			CreditSalesTotal: creditSales,
 			CashAbonosTotal:  cashAbonos,
 			CardAbonosTotal:  cardAbonos,
+			CashEntriesTotal: cashEntries,
+			CashExitsTotal:   cashExits,
 			DeclaredVouchers: in.DeclaredVouchers,
 			SalesCount:       salesCount,
 			AbonosCount:      abonosCount,
@@ -315,7 +405,7 @@ func (s *ShiftService) ListClosedShifts(ctx context.Context, limit int) ([]domai
 SELECT sh.id, sh.folio, sh.terminal_id, sh.user_id, u.name, u.code, sh.opened_at, sh.closed_at, sh.status,
        sh.opening_cash, sh.expected_cash, sh.declared_cash, sh.cash_difference, sh.difference_status,
        sh.cash_sales_total, sh.card_sales_total, sh.credit_sales_total, sh.cash_abonos_total, sh.card_abonos_total,
-       sh.declared_vouchers, sh.notes
+       sh.cash_entries_total, sh.cash_exits_total, sh.declared_vouchers, sh.notes
 FROM shifts sh
 JOIN users u ON u.id = sh.user_id
 WHERE sh.status = 'CLOSED'
@@ -333,7 +423,7 @@ ORDER BY sh.id DESC LIMIT ?`, limit)
 		if err := rows.Scan(&sh.ID, &sh.Folio, &sh.TerminalID, &sh.UserID, &sh.UserName, &sh.UserCode,
 			&sh.OpenedAt, &closedAt, &sh.Status, &sh.OpeningCash, &expected, &declared, &diff, &diffStatus,
 			&sh.CashSalesTotal, &sh.CardSalesTotal, &sh.CreditSalesTotal, &sh.CashAbonosTotal, &sh.CardAbonosTotal,
-			&sh.DeclaredVouchers, &sh.Notes); err != nil {
+			&sh.CashEntriesTotal, &sh.CashExitsTotal, &sh.DeclaredVouchers, &sh.Notes); err != nil {
 			return nil, err
 		}
 		if closedAt.Valid {

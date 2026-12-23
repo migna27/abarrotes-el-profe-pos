@@ -34,25 +34,29 @@ func NewPOSService(database *db.Database) *POSService {
 }
 
 type SaleItemInput struct {
-	ProductID int64   `json:"product_id"`
-	Quantity  float64 `json:"quantity"`
+	ProductID    int64   `json:"product_id"`
+	Quantity     float64 `json:"quantity"`
+	UseWholesale bool    `json:"use_wholesale,omitempty"`
+	CustomName   string  `json:"custom_name,omitempty"`
+	CustomPrice  float64 `json:"custom_price,omitempty"`
 }
 
 type CreateSaleInput struct {
-	Items             []SaleItemInput `json:"items"`
-	CashPaid          float64         `json:"cash_paid"`
-	CardPaid          float64         `json:"card_paid"`
-	CreditPaid        float64         `json:"credit_paid"`
-	VoucherFolio      string          `json:"voucher_folio"` // strictly optional (RN-02)
-	CustomerID        *int64          `json:"customer_id,omitempty"`
-	NFCUID            string          `json:"nfc_uid,omitempty"`
-	IsCardlessCredit  bool            `json:"is_cardless_credit"`
-	WaivePenalty      bool            `json:"waive_penalty"`
-	DiscountAmount    float64         `json:"discount_amount"`
-	DiscountReason    string          `json:"discount_reason"`
-	RedeemPoints      float64         `json:"redeem_points"`
-	MasterNFCUID      string          `json:"master_nfc_uid,omitempty"`
-	SupervisorPIN     string          `json:"supervisor_pin,omitempty"`
+	Items            []SaleItemInput `json:"items"`
+	CashPaid         float64         `json:"cash_paid"`
+	CardPaid         float64         `json:"card_paid"`
+	CreditPaid       float64         `json:"credit_paid"`
+	VoucherFolio     string          `json:"voucher_folio"`
+	CustomerID       *int64          `json:"customer_id,omitempty"`
+	NFCUID           string          `json:"nfc_uid,omitempty"`
+	IsCardlessCredit bool            `json:"is_cardless_credit"`
+	WaivePenalty     bool            `json:"waive_penalty"`
+	DiscountAmount   float64         `json:"discount_amount"`
+	DiscountReason   string          `json:"discount_reason"`
+	RedeemPoints     float64         `json:"redeem_points"`
+	Notes            string          `json:"notes,omitempty"`
+	MasterNFCUID     string          `json:"master_nfc_uid,omitempty"`
+	SupervisorPIN    string          `json:"supervisor_pin,omitempty"`
 }
 
 // CreateSale executes an atomic ACID sale (RF-04, RF-05, RF-06, RF-07..09, RF-11, RF-13, RD-01, RN-02..09).
@@ -82,50 +86,113 @@ func (s *POSService) CreateSale(ctx context.Context, session *domain.Session, in
 			return err
 		}
 
-		// Merge duplicate product rows if sent from client.
-		qtyByProd := map[int64]float64{}
-		order := []int64{}
+		// Merge duplicate catalog rows with the same wholesale mode; keep common items (ProductID == 0) separate.
+		type lineKey struct {
+			pid          int64
+			useWholesale bool
+		}
+		type pendingLine struct {
+			productID    int64
+			useWholesale bool
+			customName   string
+			customPrice  float64
+			qty          float64
+		}
+		var lines []pendingLine
+		idxByKey := map[lineKey]int{}
 		for _, item := range in.Items {
 			q := domain.RoundQty(item.Quantity)
 			if q <= 0 {
 				return &SaleRuleError{Code: "INVALID_QTY", Message: "la cantidad de cada producto debe ser mayor a 0", HTTPStatus: 400}
 			}
-			if _, ok := qtyByProd[item.ProductID]; !ok {
-				order = append(order, item.ProductID)
+			if item.ProductID == 0 {
+				cname := strings.TrimSpace(item.CustomName)
+				cprice := domain.RoundCents(item.CustomPrice)
+				if cname == "" || cprice <= 0 {
+					return &SaleRuleError{Code: "INVALID_COMMON_ITEM", Message: "el producto común requiere descripción y precio mayor a 0", HTTPStatus: 400}
+				}
+				lines = append(lines, pendingLine{customName: cname, customPrice: cprice, qty: q})
+				continue
 			}
-			qtyByProd[item.ProductID] = domain.RoundQty(qtyByProd[item.ProductID] + q)
+			k := lineKey{pid: item.ProductID, useWholesale: item.UseWholesale}
+			if idx, ok := idxByKey[k]; ok {
+				lines[idx].qty = domain.RoundQty(lines[idx].qty + q)
+			} else {
+				idxByKey[k] = len(lines)
+				lines = append(lines, pendingLine{productID: item.ProductID, useWholesale: item.UseWholesale, qty: q})
+			}
 		}
 
-		// 1. Validate products & stock inside atomic write transaction (RD-01).
+		// 1. Validate products & stock inside atomic write transaction.
 		var items []domain.SaleItem
 		var subtotal, eligibleSubtotal, hwEligible, grEligible float64
 		var restrictedNames []string
 		prevStocks := map[int64]float64{}
+		reservedStocks := map[int64]float64{}
 
-		for _, pid := range order {
-			qty := qtyByProd[pid]
+		defaultArea := domain.AreaHardware
+		if session.TerminalID == domain.TerminalGrocery {
+			defaultArea = domain.AreaGrocery
+		}
+
+		for _, ln := range lines {
+			if ln.productID == 0 {
+				lineSub := domain.RoundCents(ln.customPrice * ln.qty)
+				subtotal = domain.RoundCents(subtotal + lineSub)
+				eligibleSubtotal = domain.RoundCents(eligibleSubtotal + lineSub)
+				if defaultArea == domain.AreaHardware {
+					hwEligible = domain.RoundCents(hwEligible + lineSub)
+				} else {
+					grEligible = domain.RoundCents(grEligible + lineSub)
+				}
+				items = append(items, domain.SaleItem{
+					ProductID:      nil,
+					SKU:            "COMUN",
+					ProductName:    ln.customName,
+					Area:           defaultArea,
+					Unit:           "pza",
+					Quantity:       ln.qty,
+					UnitCost:       0,
+					UnitPrice:      ln.customPrice,
+					IsWholesale:    false,
+					Subtotal:       lineSub,
+					CreditEligible: true,
+				})
+				continue
+			}
+
+			pid := ln.productID
 			var sku, name, area, unit string
 			var isFrac, creditOK, active int
-			var cost, price, stock float64
+			var cost, price, wholesalePrice, stock float64
 			err := tx.QueryRowContext(ctx, `
-SELECT sku, name, area, unit, is_fractional, cost, price, stock, credit_eligible, active
+SELECT sku, name, area, unit, is_fractional, cost, price, wholesale_price, stock, credit_eligible, active
 FROM products WHERE id = ?`, pid).
-				Scan(&sku, &name, &area, &unit, &isFrac, &cost, &price, &stock, &creditOK, &active)
+				Scan(&sku, &name, &area, &unit, &isFrac, &cost, &price, &wholesalePrice, &stock, &creditOK, &active)
 			if err != nil || active != 1 {
 				return &SaleRuleError{Code: "PRODUCT_NOT_FOUND", Message: fmt.Sprintf("producto ID %d no disponible", pid), HTTPStatus: 404}
 			}
-			if isFrac == 0 && qty != float64(int64(qty)) {
+			if isFrac == 0 && ln.qty != float64(int64(ln.qty)) {
 				return &SaleRuleError{Code: "FRACTIONAL_NOT_ALLOWED", Message: fmt.Sprintf("'%s' solo se vende en unidades enteras (%s)", name, unit), HTTPStatus: 400}
 			}
-			if stock+1e-9 < qty {
+			totalReq := domain.RoundQty(reservedStocks[pid] + ln.qty)
+			if stock+1e-9 < totalReq {
 				return &SaleRuleError{
 					Code:       "INSUFFICIENT_STOCK",
-					Message:    fmt.Sprintf("Stock insuficiente para '%s'. Disponible: %.3f %s, solicitado: %.3f %s.", name, stock, unit, qty, unit),
+					Message:    fmt.Sprintf("Stock insuficiente para '%s'. Disponible: %.3f %s, solicitado: %.3f %s.", name, stock, unit, totalReq, unit),
 					HTTPStatus: 409,
 				}
 			}
 			prevStocks[pid] = stock
-			lineSub := domain.RoundCents(price * qty)
+			reservedStocks[pid] = totalReq
+
+			unitPrice := price
+			isWholesale := false
+			if ln.useWholesale && wholesalePrice > 0 {
+				unitPrice = domain.RoundCents(wholesalePrice)
+				isWholesale = true
+			}
+			lineSub := domain.RoundCents(unitPrice * ln.qty)
 			subtotal = domain.RoundCents(subtotal + lineSub)
 			if creditOK == 1 {
 				eligibleSubtotal = domain.RoundCents(eligibleSubtotal + lineSub)
@@ -137,15 +204,17 @@ FROM products WHERE id = ?`, pid).
 			} else {
 				grEligible = domain.RoundCents(grEligible + lineSub)
 			}
+			pidCopy := pid
 			items = append(items, domain.SaleItem{
-				ProductID:      pid,
+				ProductID:      &pidCopy,
 				SKU:            sku,
 				ProductName:    name,
 				Area:           area,
 				Unit:           unit,
-				Quantity:       qty,
+				Quantity:       ln.qty,
 				UnitCost:       cost,
-				UnitPrice:      price,
+				UnitPrice:      unitPrice,
+				IsWholesale:    isWholesale,
 				Subtotal:       lineSub,
 				CreditEligible: creditOK == 1,
 			})
@@ -190,9 +259,20 @@ VALUES ('TARJETA_REVOCADA_RECHAZADA', ?, ?, ?, ?, ?)`,
 			}
 		}
 
-		// Helper to authorize supervisor lazily (once per tx).
+		// Helper to authorize supervisor lazily (auto-authorized when logged in as SUPERVISOR or ADMIN).
 		var supervisor *domain.User
 		ensureSupervisor := func(requireMasterNFC bool) (*domain.User, error) {
+			if session.Role == domain.RoleSupervisor || session.Role == domain.RoleAdmin {
+				if supervisor == nil {
+					supervisor = &domain.User{
+						ID:   session.UserID,
+						Code: session.UserCode,
+						Name: session.UserName,
+						Role: session.Role,
+					}
+				}
+				return supervisor, nil
+			}
 			if supervisor != nil {
 				if requireMasterNFC && domain.NormalizeUID(in.MasterNFCUID) == "" {
 					return nil, &SaleRuleError{Code: "MASTER_NFC_REQUIRED", Message: "se requiere Tarjeta NFC Maestra de supervisor", HTTPStatus: 403}
@@ -343,7 +423,7 @@ VALUES ('TARJETA_REVOCADA_RECHAZADA', ?, ?, ?, ?, ?)`,
 		// 8. Generate folio & insert sale.
 		var maxID int64
 		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM sales`).Scan(&maxID)
-		folio := fmt.Sprintf("VTA-%d-%04d", time.Now().Year(), 4108+maxID)
+		folio := fmt.Sprintf("VTA-%d-%04d", time.Now().Year(), 1+maxID)
 
 		var cidVal, nfcVal, voucherVal, supIDVal, ovTypeVal any
 		if customerID != nil {
@@ -370,24 +450,25 @@ VALUES ('TARJETA_REVOCADA_RECHAZADA', ?, ?, ?, ?, ?)`,
 		if penaltyWaived {
 			waivedInt = 1
 		}
+		notes := strings.TrimSpace(in.Notes)
 
 		res, err := tx.ExecContext(ctx, `
 INSERT INTO sales (
 	folio, shift_id, terminal_id, cashier_id, customer_id, nfc_uid_used, is_cardless_credit, penalty_waived,
 	subtotal, discount_amount, penalty_amount, points_redeemed, points_redeemed_amount, points_earned,
 	total, cash_paid, cash_change, card_paid, voucher_folio, credit_paid,
-	status, supervisor_override_id, override_type, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?)`,
+	status, supervisor_override_id, override_type, notes, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?, ?)`,
 			folio, *session.ShiftID, session.TerminalID, session.UserID, cidVal, nfcVal, cardlessInt, waivedInt,
 			subtotal, discountAmt, penaltyAmt, redeemPts, redeemAmt, pointsEarned,
 			total, cashPaid, cashChange, cardPaid, voucherVal, creditPaid,
-			supIDVal, ovTypeVal, now)
+			supIDVal, ovTypeVal, notes, now)
 		if err != nil {
 			return err
 		}
 		saleID, _ := res.LastInsertId()
 
-		// 9. Insert sale items & deduct inventory atomically with movement ledger (RD-01).
+		// 9. Insert sale items & deduct inventory atomically with movement ledger (skip common items).
 		for i := range items {
 			it := &items[i]
 			it.SaleID = saleID
@@ -395,13 +476,25 @@ INSERT INTO sales (
 			if it.CreditEligible {
 				credInt = 1
 			}
+			wsInt := 0
+			if it.IsWholesale {
+				wsInt = 1
+			}
+			var pidVal any
+			if it.ProductID != nil {
+				pidVal = *it.ProductID
+			}
 			if _, err := tx.ExecContext(ctx, `
-INSERT INTO sale_items (sale_id, product_id, sku, product_name, area, unit, quantity, unit_cost, unit_price, subtotal, credit_eligible)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				saleID, it.ProductID, it.SKU, it.ProductName, it.Area, it.Unit, it.Quantity, it.UnitCost, it.UnitPrice, it.Subtotal, credInt); err != nil {
+INSERT INTO sale_items (sale_id, product_id, sku, product_name, area, unit, quantity, unit_cost, unit_price, is_wholesale, subtotal, credit_eligible)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				saleID, pidVal, it.SKU, it.ProductName, it.Area, it.Unit, it.Quantity, it.UnitCost, it.UnitPrice, wsInt, it.Subtotal, credInt); err != nil {
 				return err
 			}
-			prev := prevStocks[it.ProductID]
+			if it.ProductID == nil {
+				continue
+			}
+			pid := *it.ProductID
+			prev := prevStocks[pid]
 			nextStock := domain.RoundQty(prev - it.Quantity)
 			if nextStock < -1e-9 {
 				return &SaleRuleError{Code: "INSUFFICIENT_STOCK", Message: fmt.Sprintf("conflicto de stock concurrente en '%s'", it.ProductName), HTTPStatus: 409}
@@ -409,13 +502,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			if nextStock < 0 {
 				nextStock = 0
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE products SET stock = ?, updated_at = ? WHERE id = ?`, nextStock, now, it.ProductID); err != nil {
+			prevStocks[pid] = nextStock
+			if _, err := tx.ExecContext(ctx, `UPDATE products SET stock = ?, updated_at = ? WHERE id = ?`, nextStock, now, pid); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `
 INSERT INTO inventory_movements (product_id, type, quantity, previous_stock, new_stock, reason, reference_folio, user_id, terminal_id, created_at)
 VALUES (?, 'VENTA', ?, ?, ?, 'Venta en mostrador', ?, ?, ?, ?)`,
-				it.ProductID, -it.Quantity, prev, nextStock, folio, session.UserID, session.TerminalID, now); err != nil {
+				pid, -it.Quantity, prev, nextStock, folio, session.UserID, session.TerminalID, now); err != nil {
 				return err
 			}
 		}
@@ -444,7 +538,7 @@ UPDATE customers SET current_debt = ?, points = ?, oldest_unpaid_at = ? WHERE id
 			newPtsPtr = &newPts
 		}
 
-		// 11. Immutable audit entries (RD-04).
+		// 11. Immutable audit entries.
 		writeAudit := func(eventType string, amt float64, details string) error {
 			var supVal any
 			if supervisor != nil {
@@ -466,7 +560,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			switch ov {
 			case "EXCEPCION_TARJETA_MAESTRA":
 				if err := writeAudit(ov, creditPaid,
-					fmt.Sprintf("Liberación puntual de artículos restringidos (%s) con Tarjeta Maestra. Regla global intacta.", strings.Join(restrictedNames, ", "))); err != nil {
+					fmt.Sprintf("Liberación puntual de artículos restringidos (%s). Regla global intacta.", strings.Join(restrictedNames, ", "))); err != nil {
 					return err
 				}
 			case "LIMITE_CREDITO_EXCEPCION":
@@ -519,6 +613,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			CreditPaid:           creditPaid,
 			Status:               domain.SaleCompleted,
 			OverrideType:         ovJoined,
+			Notes:                notes,
 			Items:                items,
 			CreatedAt:            now,
 		}
@@ -534,7 +629,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	return &sale, nil
 }
 
-// CancelSale voids a completed sale, restores stock atomically, adjusts debt/points, and writes an immutable audit log (RF-06, CU-04).
+// CancelSale voids a completed sale, restores stock atomically for catalog items, adjusts debt/points, and writes an immutable audit log.
 func (s *POSService) CancelSale(ctx context.Context, saleID int64, actor *domain.Session, masterNFCUID, supervisorPIN, reason string) error {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -543,15 +638,21 @@ func (s *POSService) CancelSale(ctx context.Context, saleID int64, actor *domain
 	now := time.Now().Format(time.RFC3339)
 
 	return s.database.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		sup, err := AuthorizeSupervisorTx(ctx, tx, masterNFCUID, supervisorPIN)
-		if err != nil {
-			return &SaleRuleError{Code: "SUPERVISOR_REQUIRED", Message: err.Error(), HTTPStatus: 403}
+		var sup *domain.User
+		if actor.Role == domain.RoleSupervisor || actor.Role == domain.RoleAdmin {
+			sup = &domain.User{ID: actor.UserID, Code: actor.UserCode, Name: actor.UserName, Role: actor.Role}
+		} else {
+			u, err := AuthorizeSupervisorTx(ctx, tx, masterNFCUID, supervisorPIN)
+			if err != nil {
+				return &SaleRuleError{Code: "SUPERVISOR_REQUIRED", Message: err.Error(), HTTPStatus: 403}
+			}
+			sup = u
 		}
 
 		var folio, status string
 		var total, creditPaid, ptsEarned, ptsRedeemed float64
 		var custID sql.NullInt64
-		err = tx.QueryRowContext(ctx, `
+		err := tx.QueryRowContext(ctx, `
 SELECT folio, status, total, credit_paid, points_earned, points_redeemed, customer_id
 FROM sales WHERE id = ?`, saleID).
 			Scan(&folio, &status, &total, &creditPaid, &ptsEarned, &ptsRedeemed, &custID)
@@ -569,13 +670,13 @@ FROM sales WHERE id = ?`, saleID).
 			return err
 		}
 
-		// Restore inventory for every item.
+		// Restore inventory for every catalog item (common items have NULL product_id).
 		rows, err := tx.QueryContext(ctx, `SELECT product_id, quantity FROM sale_items WHERE sale_id = ?`, saleID)
 		if err != nil {
 			return err
 		}
 		type restore struct {
-			pid int64
+			pid sql.NullInt64
 			qty float64
 		}
 		var restores []restore
@@ -588,18 +689,22 @@ FROM sales WHERE id = ?`, saleID).
 		_ = rows.Close()
 
 		for _, r := range restores {
+			if !r.pid.Valid {
+				continue
+			}
+			pid := r.pid.Int64
 			var prev float64
-			if err := tx.QueryRowContext(ctx, `SELECT stock FROM products WHERE id = ?`, r.pid).Scan(&prev); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT stock FROM products WHERE id = ?`, pid).Scan(&prev); err != nil {
 				return err
 			}
 			next := domain.RoundQty(prev + r.qty)
-			if _, err := tx.ExecContext(ctx, `UPDATE products SET stock = ?, updated_at = ? WHERE id = ?`, next, now, r.pid); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE products SET stock = ?, updated_at = ? WHERE id = ?`, next, now, pid); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `
 INSERT INTO inventory_movements (product_id, type, quantity, previous_stock, new_stock, reason, reference_folio, user_id, terminal_id, created_at)
 VALUES (?, 'CANCELACION', ?, ?, ?, ?, ?, ?, ?, ?)`,
-				r.pid, r.qty, prev, next, "Reintegro por cancelación: "+reason, folio, sup.ID, actor.TerminalID, now); err != nil {
+				pid, r.qty, prev, next, "Reintegro por cancelación: "+reason, folio, sup.ID, actor.TerminalID, now); err != nil {
 				return err
 			}
 		}
@@ -640,20 +745,26 @@ VALUES ('CANCELACION_VENTA', ?, ?, ?, ?, ?, ?, ?, ?)`,
 	})
 }
 
-// LogSupervisedCartAction records item removals from an in-progress cart approved by a supervisor (RF-06, RD-04).
+// LogSupervisedCartAction records item removals or discounts from an in-progress cart.
 func (s *POSService) LogSupervisedCartAction(ctx context.Context, actor *domain.Session, masterNFCUID, supervisorPIN, action, details string, amount float64) (*domain.User, error) {
 	var sup *domain.User
 	err := s.database.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		u, err := AuthorizeSupervisorTx(ctx, tx, masterNFCUID, supervisorPIN)
-		if err != nil {
-			return &SaleRuleError{Code: "SUPERVISOR_REQUIRED", Message: err.Error(), HTTPStatus: 403}
+		var u *domain.User
+		if actor.Role == domain.RoleSupervisor || actor.Role == domain.RoleAdmin {
+			u = &domain.User{ID: actor.UserID, Code: actor.UserCode, Name: actor.UserName, Role: actor.Role}
+		} else {
+			var err error
+			u, err = AuthorizeSupervisorTx(ctx, tx, masterNFCUID, supervisorPIN)
+			if err != nil {
+				return &SaleRuleError{Code: "SUPERVISOR_REQUIRED", Message: err.Error(), HTTPStatus: 403}
+			}
 		}
 		sup = u
 		ev := "ELIMINACION_ARTICULO"
 		if strings.ToUpper(action) == "DESCUENTO" {
 			ev = "DESCUENTO_MANUAL"
 		}
-		_, err = tx.ExecContext(ctx, `
+		_, err := tx.ExecContext(ctx, `
 INSERT INTO audit_logs (event_type, terminal_id, actor_user_id, supervisor_user_id, amount, details, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			ev, actor.TerminalID, actor.UserID, u.ID, domain.RoundCents(amount), details, time.Now().Format(time.RFC3339))
@@ -665,14 +776,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 func (s *POSService) GetSaleByID(ctx context.Context, id int64) (*domain.Sale, error) {
 	var sale domain.Sale
 	var custID, supID sql.NullInt64
-	var custName, nfc, voucher, supName, ovType sql.NullString
+	var custName, nfc, voucher, supName, ovType, notes sql.NullString
 	var cardless, waived int
 	err := s.database.SQL.QueryRowContext(ctx, `
 SELECT s.id, s.folio, s.shift_id, s.terminal_id, s.cashier_id, u.name,
        s.customer_id, c.name, s.nfc_uid_used, s.is_cardless_credit, s.penalty_waived,
        s.subtotal, s.discount_amount, s.penalty_amount, s.points_redeemed, s.points_redeemed_amount, s.points_earned,
        s.total, s.cash_paid, s.cash_change, s.card_paid, s.voucher_folio, s.credit_paid,
-       s.status, s.supervisor_override_id, sup.name, s.override_type, s.created_at
+       s.status, s.supervisor_override_id, sup.name, s.override_type, s.notes, s.created_at
 FROM sales s
 JOIN users u ON u.id = s.cashier_id
 LEFT JOIN customers c ON c.id = s.customer_id
@@ -682,7 +793,7 @@ WHERE s.id = ?`, id).
 			&custID, &custName, &nfc, &cardless, &waived,
 			&sale.Subtotal, &sale.DiscountAmount, &sale.PenaltyAmount, &sale.PointsRedeemed, &sale.PointsRedeemedAmount, &sale.PointsEarned,
 			&sale.Total, &sale.CashPaid, &sale.CashChange, &sale.CardPaid, &voucher, &sale.CreditPaid,
-			&sale.Status, &supID, &supName, &ovType, &sale.CreatedAt)
+			&sale.Status, &supID, &supName, &ovType, &notes, &sale.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -701,21 +812,84 @@ WHERE s.id = ?`, id).
 	}
 	sale.SupervisorName = supName.String
 	sale.OverrideType = ovType.String
+	sale.Notes = notes.String
 
 	rows, err := s.database.SQL.QueryContext(ctx, `
-SELECT id, sale_id, product_id, sku, product_name, area, unit, quantity, unit_cost, unit_price, subtotal, credit_eligible
+SELECT id, sale_id, product_id, sku, product_name, area, unit, quantity, unit_cost, unit_price, is_wholesale, subtotal, credit_eligible
 FROM sale_items WHERE sale_id = ?`, sale.ID)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var it domain.SaleItem
-			var cred int
-			if err := rows.Scan(&it.ID, &it.SaleID, &it.ProductID, &it.SKU, &it.ProductName, &it.Area, &it.Unit,
-				&it.Quantity, &it.UnitCost, &it.UnitPrice, &it.Subtotal, &cred); err == nil {
+			var pid sql.NullInt64
+			var cred, ws int
+			if err := rows.Scan(&it.ID, &it.SaleID, &pid, &it.SKU, &it.ProductName, &it.Area, &it.Unit,
+				&it.Quantity, &it.UnitCost, &it.UnitPrice, &ws, &it.Subtotal, &cred); err == nil {
+				if pid.Valid {
+					v := pid.Int64
+					it.ProductID = &v
+				}
+				it.IsWholesale = ws == 1
 				it.CreditEligible = cred == 1
 				sale.Items = append(sale.Items, it)
 			}
 		}
 	}
 	return &sale, nil
+}
+
+// ListSalesForPOS returns recent sales for the "Ventas del Día" view.
+func (s *POSService) ListSalesForPOS(ctx context.Context, shiftID int64, terminalID string, limit int, includeCost bool) ([]domain.Sale, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+	sqlStr := `
+SELECT s.id, s.folio, s.shift_id, s.terminal_id, s.cashier_id, u.name,
+       s.customer_id, COALESCE(c.name, ''), COALESCE(s.nfc_uid_used, ''), s.is_cardless_credit, s.penalty_waived,
+       s.subtotal, s.discount_amount, s.penalty_amount, s.points_redeemed, s.points_redeemed_amount, s.points_earned,
+       s.total, s.cash_paid, s.cash_change, s.card_paid, COALESCE(s.voucher_folio, ''), s.credit_paid,
+       s.status, COALESCE(s.override_type, ''), COALESCE(s.notes, ''), s.created_at
+FROM sales s
+JOIN users u ON u.id = s.cashier_id
+LEFT JOIN customers c ON c.id = s.customer_id
+WHERE 1=1`
+	var args []any
+	if shiftID > 0 {
+		sqlStr += ` AND s.shift_id = ?`
+		args = append(args, shiftID)
+	}
+	if term := strings.ToUpper(strings.TrimSpace(terminalID)); term != "" {
+		sqlStr += ` AND s.terminal_id = ?`
+		args = append(args, term)
+	}
+	sqlStr += ` ORDER BY s.id DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.database.SQL.QueryContext(ctx, sqlStr, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.Sale, 0)
+	for rows.Next() {
+		var sl domain.Sale
+		var cid sql.NullInt64
+		var cardless, waived int
+		if err := rows.Scan(&sl.ID, &sl.Folio, &sl.ShiftID, &sl.TerminalID, &sl.CashierID, &sl.CashierName,
+			&cid, &sl.CustomerName, &sl.NFCUIDUsed, &cardless, &waived,
+			&sl.Subtotal, &sl.DiscountAmount, &sl.PenaltyAmount, &sl.PointsRedeemed, &sl.PointsRedeemedAmount, &sl.PointsEarned,
+			&sl.Total, &sl.CashPaid, &sl.CashChange, &sl.CardPaid, &sl.VoucherFolio, &sl.CreditPaid,
+			&sl.Status, &sl.OverrideType, &sl.Notes, &sl.CreatedAt); err != nil {
+			return nil, err
+		}
+		if cid.Valid {
+			v := cid.Int64
+			sl.CustomerID = &v
+		}
+		sl.IsCardlessCredit = cardless == 1
+		sl.PenaltyWaived = waived == 1
+		out = append(out, sl)
+	}
+	_ = includeCost
+	return out, rows.Err()
 }

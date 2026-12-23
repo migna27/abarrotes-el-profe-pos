@@ -45,10 +45,11 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/admin/users", admin(s.handleAdminListUsers))
 	mux.HandleFunc("POST /api/v1/admin/users", admin(s.handleAdminCreateUser))
 
-	// SQLite Atomic Backups (RNF-04)
+	// SQLite Atomic Backups & Factory Reset
 	mux.HandleFunc("GET /api/v1/admin/backups", admin(s.handleAdminListBackups))
 	mux.HandleFunc("POST /api/v1/admin/backups", admin(s.handleAdminCreateBackup))
 	mux.HandleFunc("GET /api/v1/admin/backups/{filename}", admin(s.handleAdminDownloadBackup))
+	mux.HandleFunc("POST /api/v1/admin/system/reset", admin(s.handleAdminResetSystem))
 }
 
 func (s *Server) handleAdminReport(w http.ResponseWriter, r *http.Request) {
@@ -333,4 +334,30 @@ func (s *Server) handleAdminDownloadBackup(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, r.PathValue("filename")))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+func (s *Server) handleAdminResetSystem(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Password string `json:"password"`
+	}
+	if err := readJSONLenient(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "solicitud JSON inválida"})
+		return
+	}
+	sess := getSession(r)
+	if err := s.auth.VerifyUserPassword(r.Context(), sess.UserID, body.Password); err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "contraseña de administrador incorrecta"})
+		return
+	}
+	bkp, err := s.backups.Create(r.Context(), "pre_reset")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "no se pudo crear respaldo previo: " + err.Error()})
+		return
+	}
+	if err := s.db.ResetAllData(r.Context()); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.sse.Broadcast("system_reset", map[string]any{"backup": bkp.Filename})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "reset", "backup": bkp})
 }

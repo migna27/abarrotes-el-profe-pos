@@ -293,7 +293,7 @@ UPDATE customers SET current_debt = ?, oldest_unpaid_at = ?, points = ? WHERE id
 
 		var maxID int64
 		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM credit_payments`).Scan(&maxID)
-		folio := fmt.Sprintf("ABN-%d-%04d", time.Now().Year(), 3042+maxID)
+		folio := fmt.Sprintf("ABN-%d-%04d", time.Now().Year(), 1+maxID)
 
 		var voucher any
 		if strings.TrimSpace(in.VoucherFolio) != "" {
@@ -559,4 +559,45 @@ ORDER BY n.revoked_at DESC`)
 		out = append(out, card)
 	}
 	return out, rows.Err()
+}
+
+// GetCustomerStatement builds a customer's account statement (Estado de Cuenta) with credit charges and payments.
+func (s *CreditService) GetCustomerStatement(ctx context.Context, customerID int64) (*domain.CustomerStatement, error) {
+	cust, err := s.GetCustomerByID(ctx, customerID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.database.SQL.QueryContext(ctx, `
+SELECT s.id, s.folio, 'CARGO', 'Compra a crédito' || CASE WHEN s.notes != '' THEN ' — ' || s.notes ELSE '' END,
+       'CREDITO', s.credit_paid, u.name, s.status, s.created_at
+FROM sales s
+JOIN users u ON u.id = s.cashier_id
+WHERE s.customer_id = ? AND s.credit_paid > 0
+UNION ALL
+SELECT cp.id, cp.folio, 'ABONO', 'Abono a cuenta',
+       cp.payment_method, cp.amount, u.name, 'COMPLETED', cp.created_at
+FROM credit_payments cp
+JOIN users u ON u.id = cp.cashier_id
+WHERE cp.customer_id = ?
+ORDER BY created_at DESC, id DESC
+LIMIT 200`, customerID, customerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	entries := make([]domain.CustomerStatementEntry, 0)
+	for rows.Next() {
+		var e domain.CustomerStatementEntry
+		if err := rows.Scan(&e.ID, &e.Folio, &e.Kind, &e.Description, &e.PaymentMethod, &e.Amount, &e.CashierName, &e.Status, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &domain.CustomerStatement{
+		Customer: cust,
+		Entries:  entries,
+	}, nil
 }

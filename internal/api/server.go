@@ -229,7 +229,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":   "ok",
 		"app":      "Abarrotes el Profe POS",
-		"version":  "1.0.0",
+		"version":  "1.1.0",
 		"mode":     "offline-lan",
 		"port":     s.cfg.Port,
 		"lan_ips":  ips,
