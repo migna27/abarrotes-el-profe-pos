@@ -722,12 +722,13 @@ export class EleventaSalesController {
     }
   }
 
-  private openModal(innerHTML: string, wide = false): { el: HTMLElement; close: () => void } {
+  private openModal(innerHTML: string, wide = false, onCleanup?: () => void): { el: HTMLElement; close: () => void } {
     this.closeActiveModal?.();
     this.modalOpen = true;
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
     backdrop.innerHTML = `<div class="modal ${wide ? 'modal-lg' : ''}" role="dialog" aria-modal="true">${innerHTML}</div>`;
+    let closed = false;
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         ev.preventDefault();
@@ -735,7 +736,10 @@ export class EleventaSalesController {
       }
     };
     const close = () => {
+      if (closed) return;
+      closed = true;
       window.removeEventListener('keydown', onKey, true);
+      onCleanup?.();
       backdrop.remove();
       this.modalOpen = false;
       this.closeActiveModal = null;
@@ -1275,6 +1279,7 @@ export class EleventaSalesController {
       return rules.penalizacion_sin_tarjeta || 0;
     };
 
+    let payKeyCleanup: (() => void) | null = null;
     const { el, close } = this.openModal(
       `
       <div class="modal-header">
@@ -1343,7 +1348,8 @@ export class EleventaSalesController {
         </div>
       </div>
       `,
-      false
+      false,
+      () => payKeyCleanup?.()
     );
 
     const cashIn = el.querySelector('#pay-cash-in') as HTMLInputElement;
@@ -1606,24 +1612,8 @@ export class EleventaSalesController {
       }
     };
 
-    let cleaned = false;
-    const origOnEsc = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        wrappedClose();
-      }
-    };
-    const wrappedClose = () => {
-      if (cleaned) return;
-      cleaned = true;
-      window.removeEventListener('keydown', onPayKey, true);
-      window.removeEventListener('keydown', origOnEsc, true);
-      close();
-    };
-    this.closeActiveModal = wrappedClose;
-
+    payKeyCleanup = () => window.removeEventListener('keydown', onPayKey, true);
     window.addEventListener('keydown', onPayKey, true);
-    window.addEventListener('keydown', origOnEsc, true);
     cashIn.addEventListener('input', refreshChangeInPlace);
     mxCash.addEventListener('input', refreshChangeInPlace);
     mxCard.addEventListener('input', refreshChangeInPlace);
@@ -1639,10 +1629,7 @@ export class EleventaSalesController {
     });
     el.querySelector('#pay-print-btn')?.addEventListener('click', () => submitSale(true));
     el.querySelector('#pay-silent-btn')?.addEventListener('click', () => submitSale(false));
-    el.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', wrappedClose));
-    el.addEventListener('click', (e) => {
-      if (e.target === el) wrappedClose();
-    });
+    el.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
 
     renderCreditCust();
     renderPointsOption();
