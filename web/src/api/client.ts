@@ -18,6 +18,14 @@ export interface Session {
   shift_id?: number;
 }
 
+export interface SetupStatus {
+  initialized: boolean;
+  store_name: string;
+  store_address: string;
+  store_phone: string;
+  ticket_footer: string;
+}
+
 export interface Shift {
   id: number;
   folio: string;
@@ -38,10 +46,24 @@ export interface Shift {
   credit_sales_total?: number;
   cash_abonos_total?: number;
   card_abonos_total?: number;
+  cash_entries_total?: number;
+  cash_exits_total?: number;
   declared_vouchers?: number;
   sales_count: number;
   abonos_count: number;
   notes?: string;
+}
+
+export interface CashMovement {
+  id: number;
+  shift_id: number;
+  terminal_id: string;
+  user_id: number;
+  user_name: string;
+  type: 'ENTRADA' | 'SALIDA';
+  amount: number;
+  reason: string;
+  created_at: string;
 }
 
 export interface Product {
@@ -50,10 +72,12 @@ export interface Product {
   barcode: string;
   name: string;
   area: 'FERRETERIA' | 'ABARROTES';
+  department: string;
   unit: string;
   is_fractional: boolean;
   cost: number;
   price: number;
+  wholesale_price: number;
   margin_pct: number;
   stock: number;
   min_stock: number;
@@ -95,6 +119,23 @@ export interface Customer {
   active_card_uid: string;
 }
 
+export interface CustomerStatementEntry {
+  id: number;
+  folio: string;
+  kind: 'CARGO' | 'ABONO';
+  description: string;
+  payment_method: string;
+  amount: number;
+  cashier_name: string;
+  status: string;
+  created_at: string;
+}
+
+export interface CustomerStatement {
+  customer: Customer;
+  entries: CustomerStatementEntry[];
+}
+
 export interface NFCLookupResult {
   status: 'OK_CLIENT' | 'OK_MASTER' | 'REVOKED' | 'NOT_FOUND';
   uid: string;
@@ -106,13 +147,14 @@ export interface NFCLookupResult {
 }
 
 export interface SaleItem {
-  product_id: number;
+  product_id?: number | null;
   sku: string;
   product_name: string;
   area: string;
   unit: string;
   quantity: number;
   unit_price: number;
+  is_wholesale?: boolean;
   subtotal: number;
   credit_eligible: boolean;
 }
@@ -145,6 +187,7 @@ export interface Sale {
   status: 'COMPLETED' | 'CANCELLED';
   supervisor_name?: string;
   override_type?: string;
+  notes?: string;
   items?: SaleItem[];
   created_at: string;
 }
@@ -166,6 +209,11 @@ export interface CreditPayment {
 }
 
 export interface BusinessRules {
+  store_name: string;
+  store_address: string;
+  store_phone: string;
+  ticket_footer: string;
+  require_supervisor_on_item_delete: boolean;
   penalizacion_sin_tarjeta: number;
   costo_reposicion_nfc: number;
   dias_tolerancia_morosidad: number;
@@ -313,6 +361,10 @@ export function qtyFmt(v: number, unit: string): string {
   return `${n} ${unit}`;
 }
 
+export function numPlain(v: number): string {
+  return Number.isInteger(v) ? String(v) : String(Math.round(v * 1000) / 1000);
+}
+
 export function esc(str: string | undefined | null): string {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
@@ -348,7 +400,7 @@ export function toast(message: string, kind: 'info' | 'success' | 'error' = 'inf
   toastWrap.appendChild(el);
   setTimeout(() => {
     el.remove();
-  }, 3600);
+  }, 3200);
 }
 
 export function subscribeEvents(onEvent: (type: string, payload: unknown) => void): () => void {
