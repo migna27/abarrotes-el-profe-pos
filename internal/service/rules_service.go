@@ -33,17 +33,21 @@ type queryRower interface {
 func getRulesQuery(ctx context.Context, q queryRower, includeToken bool) (*domain.BusinessRules, error) {
 	var r domain.BusinessRules
 	var token string
+	var reqSup int
 	err := q.QueryRowContext(ctx, `
-SELECT penalizacion_sin_tarjeta, costo_reposicion_nfc, dias_tolerancia_morosidad,
+SELECT store_name, store_address, store_phone, ticket_footer, require_supervisor_on_item_delete,
+       penalizacion_sin_tarjeta, costo_reposicion_nfc, dias_tolerancia_morosidad,
        puntos_pct_ferreteria, puntos_pct_abarrotes, valor_punto_mxn, minimo_puntos_canje,
        puntos_en_credito_modo, readonly_api_token, updated_at, updated_by
 FROM business_rules WHERE id = 1`).
-		Scan(&r.CardlessPenaltyMXN, &r.NFCReplacementFeeMXN, &r.OverdueToleranceDays,
+		Scan(&r.StoreName, &r.StoreAddress, &r.StorePhone, &r.TicketFooter, &reqSup,
+			&r.CardlessPenaltyMXN, &r.NFCReplacementFeeMXN, &r.OverdueToleranceDays,
 			&r.PointsPctHardware, &r.PointsPctGrocery, &r.PointValueMXN, &r.MinPointsRedeem,
 			&r.PointsOnCreditMode, &token, &r.UpdatedAt, &r.UpdatedBy)
 	if err != nil {
 		return nil, err
 	}
+	r.RequireSupervisorOnDelete = reqSup == 1
 	if includeToken {
 		r.ReadOnlyAPIToken = token
 	}
@@ -70,15 +74,30 @@ func (s *RulesService) Update(ctx context.Context, in domain.BusinessRules, acto
 	if mode != "AL_COMPRAR" && mode != "AL_LIQUIDAR" && mode != "NO_ACUMULA" {
 		mode = "AL_COMPRAR"
 	}
+	storeName := strings.TrimSpace(in.StoreName)
+	if storeName == "" {
+		storeName = "Mi Negocio"
+	}
+	footer := strings.TrimSpace(in.TicketFooter)
+	if footer == "" {
+		footer = "¡Gracias por su compra!"
+	}
+	reqSup := 0
+	if in.RequireSupervisorOnDelete {
+		reqSup = 1
+	}
 
 	now := time.Now().Format(time.RFC3339)
 	err := s.database.WithWriteTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 UPDATE business_rules
-SET penalizacion_sin_tarjeta = ?, costo_reposicion_nfc = ?, dias_tolerancia_morosidad = ?,
+SET store_name = ?, store_address = ?, store_phone = ?, ticket_footer = ?,
+    require_supervisor_on_item_delete = ?,
+    penalizacion_sin_tarjeta = ?, costo_reposicion_nfc = ?, dias_tolerancia_morosidad = ?,
     puntos_pct_ferreteria = ?, puntos_pct_abarrotes = ?, valor_punto_mxn = ?, minimo_puntos_canje = ?,
     puntos_en_credito_modo = ?, updated_at = ?, updated_by = ?
 WHERE id = 1`,
+			storeName, strings.TrimSpace(in.StoreAddress), strings.TrimSpace(in.StorePhone), footer, reqSup,
 			domain.RoundCents(in.CardlessPenaltyMXN),
 			domain.RoundCents(in.NFCReplacementFeeMXN),
 			in.OverdueToleranceDays,
@@ -94,8 +113,8 @@ WHERE id = 1`,
 INSERT INTO audit_logs (event_type, terminal_id, actor_user_id, supervisor_user_id, details, created_at)
 VALUES ('CAMBIO_REGLAS', 'ADMIN', ?, ?, ?, ?)`,
 			actor.ID, actor.ID,
-			fmt.Sprintf("Reglas actualizadas: olvido NFC $%.2f, reposición $%.2f, morosidad %d días, puntos Ferretería %.2f%% / Abarrotes %.2f%% (%s).",
-				in.CardlessPenaltyMXN, in.NFCReplacementFeeMXN, in.OverdueToleranceDays, in.PointsPctHardware, in.PointsPctGrocery, mode),
+			fmt.Sprintf("Configuración actualizada (%s): olvido NFC $%.2f, reposición $%.2f, morosidad %d días, puntos Ferretería %.2f%% / Abarrotes %.2f%% (%s).",
+				storeName, in.CardlessPenaltyMXN, in.NFCReplacementFeeMXN, in.OverdueToleranceDays, in.PointsPctHardware, in.PointsPctGrocery, mode),
 			now)
 		return err
 	})
