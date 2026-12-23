@@ -13,11 +13,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/migna27/abarrotes-el-profe-pos/internal/config"
 	"github.com/migna27/abarrotes-el-profe-pos/internal/db"
 	"github.com/migna27/abarrotes-el-profe-pos/internal/domain"
 	"github.com/xuri/excelize/v2"
+	"golang.org/x/crypto/bcrypt"
 )
 
 type testEnv struct {
@@ -28,7 +30,7 @@ type testEnv struct {
 	tmpDir  string
 }
 
-func newTestEnv(t *testing.T) *testEnv {
+func newCleanTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	tmp := t.TempDir()
 	cfg, err := config.Load(tmp, 0, "")
@@ -40,12 +42,221 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
-	if err := database.Seed(context.Background()); err != nil {
-		t.Fatalf("db.Seed: %v", err)
+	if err := database.EnsureDefaultConfig(context.Background()); err != nil {
+		t.Fatalf("db.EnsureDefaultConfig: %v", err)
 	}
 	backups := db.NewBackupManager(database, cfg.BackupDir)
 	srv := NewServer(cfg, database, backups)
 	return &testEnv{server: srv, handler: srv.Handler(), db: database, backups: backups, tmpDir: tmp}
+}
+
+func newTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	env := newCleanTestEnv(t)
+	seedTestFixtures(t, env)
+	return env
+}
+
+// seedTestFixtures inserts deterministic users, products, customers, and API token solely for automated tests.
+func seedTestFixtures(t *testing.T, env *testEnv) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().Format(time.RFC3339)
+	overdue := time.Now().AddDate(0, 0, -25).Format(time.RFC3339)
+
+	mustHash := func(pin string) string {
+		h, err := bcrypt.GenerateFromPassword([]byte(pin), bcrypt.MinCost)
+		if err != nil {
+			t.Fatalf("bcrypt: %v", err)
+		}
+		return string(h)
+	}
+	exec := func(q string, args ...any) int64 {
+		res, err := env.db.SQL.ExecContext(ctx, q, args...)
+		if err != nil {
+			t.Fatalf("seed exec %q: %v", q, err)
+		}
+		id, _ := res.LastInsertId()
+		return id
+	}
+
+	admID := exec(`INSERT INTO users (code, name, role, pin_hash, master_nfc_uid, active, created_at) VALUES ('ADM-01', 'Administrador Test', 'ADMIN', ?, 'MASTER-99', 1, ?)`, mustHash("2026"), now)
+	exec(`INSERT INTO nfc_cards (uid, card_type, user_id, status, issued_at) VALUES ('MASTER-99', 'MASTER', ?, 'ACTIVE', ?)`, admID, now)
+	supID := exec(`INSERT INTO users (code, name, role, pin_hash, master_nfc_uid, active, created_at) VALUES ('SUP-01', 'Supervisor Test', 'SUPERVISOR', ?, 'MASTER-02', 1, ?)`, mustHash("9012"), now)
+	exec(`INSERT INTO nfc_cards (uid, card_type, user_id, status, issued_at) VALUES ('MASTER-02', 'MASTER', ?, 'ACTIVE', ?)`, supID, now)
+	exec(`INSERT INTO users (code, name, role, pin_hash, active, created_at) VALUES ('CAJ-01', 'Cajero Uno', 'CAJERO', ?, 1, ?)`, mustHash("1234"), now)
+	exec(`INSERT INTO users (code, name, role, pin_hash, active, created_at) VALUES ('CAJ-02', 'Cajero Dos', 'CAJERO', ?, 1, ?)`, mustHash("4321"), now)
+
+	exec(`INSERT INTO products (sku, barcode, name, area, department, unit, is_fractional, cost, price, wholesale_price, stock, min_stock, credit_eligible, active, updated_at) VALUES ('FER-012', '7500012', 'Cable Eléctrico #12', 'FERRETERIA', 'Eléctrico', 'm', 1, 11.00, 18.50, 16.00, 50, 10, 1, 1, ?)`, now)
+	exec(`INSERT INTO products (sku, barcode, name, area, department, unit, is_fractional, cost, price, wholesale_price, stock, min_stock, credit_eligible, active, updated_at) VALUES ('FER-104', '7500104', 'Manguera Reforzada 1/2', 'FERRETERIA', 'Jardín', 'm', 1, 15.00, 25.00, 22.00, 12, 5, 1, 1, ?)`, now)
+	exec(`INSERT INTO products (sku, barcode, name, area, department, unit, is_fractional, cost, price, wholesale_price, stock, min_stock, credit_eligible, active, updated_at) VALUES ('ABA-014', '7500014', 'Refresco Cola 600ml', 'ABARROTES', 'Bebidas', 'pza', 0, 13.00, 20.00, 17.50, 100, 12, 1, 1, ?)`, now)
+	exec(`INSERT INTO products (sku, barcode, name, area, department, unit, is_fractional, cost, price, wholesale_price, stock, min_stock, credit_eligible, active, updated_at) VALUES ('ABA-099', '7500099', 'Cajetilla Cigarros', 'ABARROTES', 'Tabaco', 'pza', 0, 62.00, 78.00, 0, 20, 5, 0, 1, ?)`, now)
+
+	c1 := exec(`INSERT INTO customers (code, name, phone, credit_limit, current_debt, points, active, created_at) VALUES ('CLI-001', 'Carlos Méndez', '6221000001', 2500, 300, 45, 1, ?)`, now)
+	exec(`INSERT INTO nfc_cards (uid, card_type, customer_id, status, issued_at) VALUES ('04A1-88B2', 'CLIENT', ?, 'ACTIVE', ?)`, c1, now)
+	c2 := exec(`INSERT INTO customers (code, name, phone, credit_limit, current_debt, points, oldest_unpaid_at, active, created_at) VALUES ('CLI-002', 'Roberto Díaz', '6221000002', 1000, 580, 10, ?, 1, ?)`, overdue, now)
+	exec(`INSERT INTO nfc_cards (uid, card_type, customer_id, status, issued_at) VALUES ('04F9-12C0', 'CLIENT', ?, 'ACTIVE', ?)`, c2, now)
+	exec(`INSERT INTO customers (code, name, phone, credit_limit, current_debt, points, active, created_at) VALUES ('CLI-003', 'Elena Morales', '6221000003', 1500, 0, 0, 1, ?)`, now)
+
+	exec(`UPDATE business_rules SET readonly_api_token = 'profe-ro-2026-token', store_name = 'Abarrotes el Profe Test' WHERE id = 1`)
+}
+
+// Verifies v1.1 clean slate database, first-run setup (and 409 lock), wholesale F11, common items Ctrl+P,
+// notes F4, F7/F8 cash movements in blind closeout, customer statement, and factory reset with backup.
+func TestCleanSlateAndFirstRunSetup(t *testing.T) {
+	env := newCleanTestEnv(t)
+
+	// 1. Fresh DB must report initialized=false and 0 rows in all operational/user/catalog tables.
+	stRec := env.doJSON(t, "GET", "/api/v1/setup/status", nil, "")
+	if stRec.Code != http.StatusOK || !strings.Contains(stRec.Body.String(), `"initialized":false`) {
+		t.Fatalf("expected uninitialized clean DB, got %d %s", stRec.Code, stRec.Body.String())
+	}
+	for _, tbl := range []string{"users", "products", "customers", "shifts", "sales", "audit_logs"} {
+		var n int
+		if err := env.db.SQL.QueryRow(`SELECT COUNT(*) FROM ` + tbl).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", tbl, err)
+		}
+		if n != 0 {
+			t.Fatalf("expected clean table %s to have 0 rows, got %d", tbl, n)
+		}
+	}
+
+	// 2. First-run initialization succeeds once and returns a usable ADMIN session.
+	initRec := env.doJSON(t, "POST", "/api/v1/setup/initialize", map[string]any{
+		"store_name":     "Ferretería y Abarrotes El Profe",
+		"store_address":  "Guaymas, Son.",
+		"store_phone":    "6221234567",
+		"ticket_footer":  "Vuelva pronto",
+		"admin_username": "ADMIN",
+		"admin_name":     "Propietario",
+		"password":       "claveSegura99",
+		"terminal_id":    "TERM-1",
+	}, "")
+	if initRec.Code != http.StatusCreated {
+		t.Fatalf("setup initialize failed: %d %s", initRec.Code, initRec.Body.String())
+	}
+	var initRes struct {
+		Session domain.Session `json:"session"`
+	}
+	_ = json.Unmarshal(initRec.Body.Bytes(), &initRes)
+	admTok := initRes.Session.Token
+
+	// 3. Second initialization attempt must return 409 Conflict.
+	dupRec := env.doJSON(t, "POST", "/api/v1/setup/initialize", map[string]any{
+		"store_name": "Otro", "admin_username": "ADMIN2", "admin_name": "Intruso", "password": "hack1234",
+	}, "")
+	if dupRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on repeat setup, got %d %s", dupRec.Code, dupRec.Body.String())
+	}
+
+	// 4. Create product with wholesale price + department, customer, and open shift.
+	pRec := env.doJSON(t, "POST", "/api/v1/admin/products", map[string]any{
+		"sku": "BEB-01", "name": "Agua 1L", "area": "ABARROTES", "department": "Bebidas",
+		"unit": "pza", "cost": 8, "price": 15, "wholesale_price": 12, "stock": 30, "min_stock": 5, "credit_eligible": true,
+	}, admTok)
+	if pRec.Code != http.StatusCreated {
+		t.Fatalf("create product: %d %s", pRec.Code, pRec.Body.String())
+	}
+	var prod domain.Product
+	_ = json.Unmarshal(pRec.Body.Bytes(), &prod)
+
+	cRec := env.doJSON(t, "POST", "/api/v1/admin/customers", map[string]any{
+		"name": "María López", "phone": "6225551111", "credit_limit": 800,
+	}, admTok)
+	if cRec.Code != http.StatusCreated {
+		t.Fatalf("create customer: %d %s", cRec.Code, cRec.Body.String())
+	}
+	var cust domain.Customer
+	_ = json.Unmarshal(cRec.Body.Bytes(), &cust)
+
+	shRec := env.doJSON(t, "POST", "/api/v1/shifts/open", map[string]any{"opening_cash": 500}, admTok)
+	if shRec.Code != http.StatusOK {
+		t.Fatalf("open shift: %d %s", shRec.Code, shRec.Body.String())
+	}
+	var sh domain.Shift
+	_ = json.Unmarshal(shRec.Body.Bytes(), &sh)
+
+	// 5. F7 cash entry (+150) & F8 cash exit (-40).
+	enRec := env.doJSON(t, "POST", "/api/v1/shifts/cash-movements", map[string]any{"type": "ENTRADA", "amount": 150, "reason": "Morralla"}, admTok)
+	exRec := env.doJSON(t, "POST", "/api/v1/shifts/cash-movements", map[string]any{"type": "SALIDA", "amount": 40, "reason": "Pago hielo"}, admTok)
+	if enRec.Code != http.StatusCreated || exRec.Code != http.StatusCreated {
+		t.Fatalf("cash movements failed: entry=%d exit=%d", enRec.Code, exRec.Code)
+	}
+
+	// 6. Sale combining wholesale (F11: 2 x $12 = $24), common item (Ctrl+P: 1 x $26 = $26), note (F4), paid cash.
+	saleRec := env.doJSON(t, "POST", "/api/v1/pos/sales", map[string]any{
+		"items": []map[string]any{
+			{"product_id": prod.ID, "quantity": 2, "use_wholesale": true},
+			{"product_id": 0, "quantity": 1, "custom_name": "Servicio entrega", "custom_price": 26},
+		},
+		"cash_paid": 100,
+		"notes":     "Entregar en mostrador",
+	}, admTok)
+	if saleRec.Code != http.StatusCreated {
+		t.Fatalf("wholesale + common sale failed: %d %s", saleRec.Code, saleRec.Body.String())
+	}
+	var sl domain.Sale
+	_ = json.Unmarshal(saleRec.Body.Bytes(), &sl)
+	if sl.Total != 50 || sl.Notes != "Entregar en mostrador" || sl.Folio != "VTA-"+time.Now().Format("2006")+"-0001" {
+		t.Fatalf("unexpected sale result: total=%.2f notes=%q folio=%q", sl.Total, sl.Notes, sl.Folio)
+	}
+
+	// 7. Credit sale + abono + customer statement (Estado de Cuenta).
+	crSale := env.doJSON(t, "POST", "/api/v1/pos/sales", map[string]any{
+		"items":       []map[string]any{{"product_id": prod.ID, "quantity": 4}}, // $60 + $20 penalty = $80
+		"credit_paid": 80,
+		"customer_id": cust.ID,
+		"is_cardless_credit": true,
+	}, admTok)
+	if crSale.Code != http.StatusCreated {
+		t.Fatalf("credit sale failed: %d %s", crSale.Code, crSale.Body.String())
+	}
+	abRec := env.doJSON(t, "POST", "/api/v1/pos/abonos", map[string]any{
+		"customer_id": cust.ID, "amount": 30, "payment_method": "EFECTIVO",
+	}, admTok)
+	if abRec.Code != http.StatusCreated {
+		t.Fatalf("abono failed: %d %s", abRec.Code, abRec.Body.String())
+	}
+	stmtRec := env.doJSON(t, "GET", "/api/v1/pos/customers/"+itoa(cust.ID)+"/statement", nil, admTok)
+	if stmtRec.Code != http.StatusOK {
+		t.Fatalf("statement failed: %d %s", stmtRec.Code, stmtRec.Body.String())
+	}
+	var stmt domain.CustomerStatement
+	_ = json.Unmarshal(stmtRec.Body.Bytes(), &stmt)
+	if len(stmt.Entries) != 2 || stmt.Customer.CurrentDebt != 50 {
+		t.Fatalf("expected 2 statement entries and $50 debt, got len=%d debt=%.2f", len(stmt.Entries), stmt.Customer.CurrentDebt)
+	}
+
+	// 8. Blind closeout must compute: 500 + 50 (cash sale net) + 30 (cash abono) + 150 (F7) - 40 (F8) = 690.00.
+	clRec := env.doJSON(t, "POST", "/api/v1/shifts/"+itoa(sh.ID)+"/close", map[string]any{
+		"declared_cash": 690, "has_pending_cart": false,
+	}, admTok)
+	if clRec.Code != http.StatusOK {
+		t.Fatalf("closeout failed: %d %s", clRec.Code, clRec.Body.String())
+	}
+	var closed domain.Shift
+	_ = json.Unmarshal(clRec.Body.Bytes(), &closed)
+	if closed.ExpectedCash == nil || *closed.ExpectedCash != 690 || closed.CashEntriesTotal != 150 || closed.CashExitsTotal != 40 {
+		t.Fatalf("unexpected closeout cash math: %+v", closed)
+	}
+
+	// 9. Factory reset: wrong password rejected (403); correct password creates backup & returns DB to uninitialized.
+	badRst := env.doJSON(t, "POST", "/api/v1/admin/system/reset", map[string]any{"password": "wrong"}, admTok)
+	if badRst.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on reset with wrong password, got %d", badRst.Code)
+	}
+	okRst := env.doJSON(t, "POST", "/api/v1/admin/system/reset", map[string]any{"password": "claveSegura99"}, admTok)
+	if okRst.Code != http.StatusOK {
+		t.Fatalf("expected 200 on reset, got %d %s", okRst.Code, okRst.Body.String())
+	}
+	afterSt := env.doJSON(t, "GET", "/api/v1/setup/status", nil, "")
+	if !strings.Contains(afterSt.Body.String(), `"initialized":false`) {
+		t.Fatalf("expected initialized:false after factory reset, got %s", afterSt.Body.String())
+	}
+	bkps, _ := env.backups.List()
+	if len(bkps) == 0 || !strings.Contains(bkps[0].Filename, "pre_reset") {
+		t.Fatalf("expected automatic pre_reset backup, got %+v", bkps)
+	}
 }
 
 func (e *testEnv) doJSON(t *testing.T, method, path string, body any, token string, extraHeaders ...string) *httptest.ResponseRecorder {

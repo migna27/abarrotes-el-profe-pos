@@ -176,9 +176,9 @@ export class EleventaSalesController {
                   ${!it.credit_eligible ? `<span class="badge badge-danger" style="margin-left:5px;">No apto crédito</span>` : ''}
                 </td>
                 <td class="tabular" style="text-align:right;width:110px;">${money(unitP)}</td>
-                <td class="tabular" style="text-align:center;width:120px;">
+                <td class="tabular" style="text-align:center;width:145px;white-space:nowrap;">
                   <button type="button" class="btn btn-sm" style="padding:1px 6px;" data-dec-idx="${idx}" title="-">−</button>
-                  <strong style="display:inline-block;min-width:48px;text-align:center;">${esc(numPlain(it.quantity))} ${esc(it.unit)}</strong>
+                  <strong style="display:inline-block;min-width:56px;text-align:center;">${esc(numPlain(it.quantity))} ${esc(it.unit)}</strong>
                   <button type="button" class="btn btn-sm" style="padding:1px 6px;" data-inc-idx="${idx}" title="+">+</button>
                 </td>
                 <td class="tabular" style="text-align:right;width:120px;font-weight:700;">${money(lineSub)}</td>

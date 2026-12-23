@@ -2,9 +2,9 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="1.0.0"
+VERSION="1.1.0"
 
-echo "==> [1/4] Compilando interfaz web Fluent UI (100% offline)..."
+echo "==> [1/4] Compilando interfaz web de escritorio (100% offline)..."
 (cd "$ROOT_DIR/web" && ./node_modules/.bin/tsc --noEmit && npm run build)
 
 rm -rf "$ROOT_DIR/dist"

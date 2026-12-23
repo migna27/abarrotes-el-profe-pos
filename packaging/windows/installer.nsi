@@ -1,8 +1,8 @@
 ; Instalador NSIS para Windows — Abarrotes el Profe POS, Inventario y Créditos NFC
 !include "MUI2.nsh"
 
-Name "Abarrotes el Profe POS v1.0.0"
-OutFile "..\..\dist\windows\AbarrotesElProfe-Setup-v1.0.0.exe"
+Name "Abarrotes el Profe POS v1.1.0"
+OutFile "..\..\dist\windows\AbarrotesElProfe-Setup-v1.1.0.exe"
 InstallDir "$PROGRAMFILES64\AbarrotesElProfe"
 InstallDirRegKey HKLM "Software\AbarrotesElProfe" "InstallDir"
 RequestExecutionLevel admin
@@ -30,7 +30,7 @@ Section "Abarrotes el Profe (Principal)" SecMain
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKLM "Software\AbarrotesElProfe" "InstallDir" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AbarrotesElProfe" "DisplayName" "Abarrotes el Profe — POS NFC"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AbarrotesElProfe" "DisplayVersion" "1.0.0"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AbarrotesElProfe" "DisplayVersion" "1.1.0"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AbarrotesElProfe" "Publisher" "Abarrotes el Profe"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AbarrotesElProfe" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 

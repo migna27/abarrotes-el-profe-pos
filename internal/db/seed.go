@@ -74,16 +74,16 @@ func (d *Database) ResetAllData(ctx context.Context) error {
 	return d.WithWriteTx(ctx, func(tx *sql.Tx) error {
 		tables := []string{
 			"sale_items",
-			"sales",
 			"credit_payments",
 			"cash_movements",
+			"inventory_movements",
+			"audit_logs",
+			"sales",
 			"sessions",
 			"shifts",
-			"inventory_movements",
 			"nfc_cards",
 			"customers",
 			"products",
-			"audit_logs",
 			"users",
 		}
 		for _, tbl := range tables {

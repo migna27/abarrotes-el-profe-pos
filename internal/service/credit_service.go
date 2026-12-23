@@ -568,14 +568,18 @@ func (s *CreditService) GetCustomerStatement(ctx context.Context, customerID int
 		return nil, err
 	}
 	rows, err := s.database.SQL.QueryContext(ctx, `
-SELECT s.id, s.folio, 'CARGO', 'Compra a crédito' || CASE WHEN s.notes != '' THEN ' — ' || s.notes ELSE '' END,
-       'CREDITO', s.credit_paid, u.name, s.status, s.created_at
+SELECT s.id AS id, s.folio AS folio, 'CARGO' AS kind,
+       'Compra a crédito' || CASE WHEN s.notes != '' THEN ' — ' || s.notes ELSE '' END AS description,
+       'CREDITO' AS payment_method, s.credit_paid AS amount, u.name AS cashier_name,
+       s.status AS status, s.created_at AS created_at
 FROM sales s
 JOIN users u ON u.id = s.cashier_id
 WHERE s.customer_id = ? AND s.credit_paid > 0
 UNION ALL
-SELECT cp.id, cp.folio, 'ABONO', 'Abono a cuenta',
-       cp.payment_method, cp.amount, u.name, 'COMPLETED', cp.created_at
+SELECT cp.id AS id, cp.folio AS folio, 'ABONO' AS kind,
+       'Abono a cuenta' AS description,
+       cp.payment_method AS payment_method, cp.amount AS amount, u.name AS cashier_name,
+       'COMPLETED' AS status, cp.created_at AS created_at
 FROM credit_payments cp
 JOIN users u ON u.id = cp.cashier_id
 WHERE cp.customer_id = ?

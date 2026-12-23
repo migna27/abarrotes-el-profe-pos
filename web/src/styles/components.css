@@ -961,7 +961,7 @@ tr.selected-row td { background: var(--bg-row-selected); }
 /* Toasts */
 .toast-container {
   position: fixed;
-  top: 52px;
+  top: 94px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
