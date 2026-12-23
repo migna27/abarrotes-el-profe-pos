@@ -71,8 +71,8 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	if err := database.Seed(ctx); err != nil {
-		log.Fatalf("error inicializando datos semilla ERS: %v", err)
+	if err := database.EnsureDefaultConfig(ctx); err != nil {
+		log.Fatalf("error inicializando configuración base: %v", err)
 	}
 
 	backups := db.NewBackupManager(database, cfg.BackupDir)

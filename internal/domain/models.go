@@ -95,10 +95,24 @@ type Shift struct {
 	CreditSalesTotal float64 `json:"credit_sales_total,omitempty"`
 	CashAbonosTotal  float64 `json:"cash_abonos_total,omitempty"`
 	CardAbonosTotal  float64 `json:"card_abonos_total,omitempty"`
+	CashEntriesTotal float64 `json:"cash_entries_total,omitempty"`
+	CashExitsTotal   float64 `json:"cash_exits_total,omitempty"`
 	DeclaredVouchers int     `json:"declared_vouchers,omitempty"`
 	SalesCount       int     `json:"sales_count"`
 	AbonosCount      int     `json:"abonos_count"`
 	Notes            string  `json:"notes,omitempty"`
+}
+
+type CashMovement struct {
+	ID         int64   `json:"id"`
+	ShiftID    int64   `json:"shift_id"`
+	TerminalID string  `json:"terminal_id"`
+	UserID     int64   `json:"user_id"`
+	UserName   string  `json:"user_name"`
+	Type       string  `json:"type"` // ENTRADA | SALIDA
+	Amount     float64 `json:"amount"`
+	Reason     string  `json:"reason"`
+	CreatedAt  string  `json:"created_at"`
 }
 
 type Product struct {
@@ -107,10 +121,12 @@ type Product struct {
 	Barcode        string  `json:"barcode"`
 	Name           string  `json:"name"`
 	Area           string  `json:"area"`
+	Department     string  `json:"department"`
 	Unit           string  `json:"unit"`
 	IsFractional   bool    `json:"is_fractional"`
 	Cost           float64 `json:"cost"`
 	Price          float64 `json:"price"`
+	WholesalePrice float64 `json:"wholesale_price"`
 	MarginPct      float64 `json:"margin_pct"`
 	Stock          float64 `json:"stock"`
 	MinStock       float64 `json:"min_stock"`
@@ -155,6 +171,23 @@ type Customer struct {
 	CreatedAt      string  `json:"created_at"`
 }
 
+type CustomerStatementEntry struct {
+	ID            int64   `json:"id"`
+	Folio         string  `json:"folio"`
+	Kind          string  `json:"kind"` // CARGO | ABONO
+	Description   string  `json:"description"`
+	PaymentMethod string  `json:"payment_method"`
+	Amount        float64 `json:"amount"`
+	CashierName   string  `json:"cashier_name"`
+	Status        string  `json:"status"`
+	CreatedAt     string  `json:"created_at"`
+}
+
+type CustomerStatement struct {
+	Customer *Customer                `json:"customer"`
+	Entries  []CustomerStatementEntry `json:"entries"`
+}
+
 type NFCCard struct {
 	UID           string  `json:"uid"`
 	CardType      string  `json:"card_type"`
@@ -169,19 +202,19 @@ type NFCCard struct {
 }
 
 type NFCLookupResult struct {
-	Status       string    `json:"status"` // OK_CLIENT | OK_MASTER | REVOKED | NOT_FOUND
-	UID          string    `json:"uid"`
-	Message      string    `json:"message"`
-	Customer     *Customer `json:"customer,omitempty"`
-	Supervisor   *User     `json:"supervisor,omitempty"`
-	RevokedAt    *string   `json:"revoked_at,omitempty"`
-	RevokedReason string   `json:"revoked_reason,omitempty"`
+	Status        string    `json:"status"` // OK_CLIENT | OK_MASTER | REVOKED | NOT_FOUND
+	UID           string    `json:"uid"`
+	Message       string    `json:"message"`
+	Customer      *Customer `json:"customer,omitempty"`
+	Supervisor    *User     `json:"supervisor,omitempty"`
+	RevokedAt     *string   `json:"revoked_at,omitempty"`
+	RevokedReason string    `json:"revoked_reason,omitempty"`
 }
 
 type SaleItem struct {
 	ID             int64   `json:"id,omitempty"`
 	SaleID         int64   `json:"sale_id,omitempty"`
-	ProductID      int64   `json:"product_id"`
+	ProductID      *int64  `json:"product_id,omitempty"`
 	SKU            string  `json:"sku"`
 	ProductName    string  `json:"product_name"`
 	Area           string  `json:"area"`
@@ -189,6 +222,7 @@ type SaleItem struct {
 	Quantity       float64 `json:"quantity"`
 	UnitCost       float64 `json:"unit_cost,omitempty"`
 	UnitPrice      float64 `json:"unit_price"`
+	IsWholesale    bool    `json:"is_wholesale,omitempty"`
 	Subtotal       float64 `json:"subtotal"`
 	CreditEligible bool    `json:"credit_eligible"`
 }
@@ -223,6 +257,7 @@ type Sale struct {
 	SupervisorOverrideID *int64     `json:"supervisor_override_id,omitempty"`
 	SupervisorName       string     `json:"supervisor_name,omitempty"`
 	OverrideType         string     `json:"override_type,omitempty"`
+	Notes                string     `json:"notes,omitempty"`
 	Items                []SaleItem `json:"items,omitempty"`
 	CreatedAt            string     `json:"created_at"`
 }
@@ -246,17 +281,22 @@ type CreditPayment struct {
 }
 
 type BusinessRules struct {
-	CardlessPenaltyMXN   float64 `json:"penalizacion_sin_tarjeta"`
-	NFCReplacementFeeMXN float64 `json:"costo_reposicion_nfc"`
-	OverdueToleranceDays int     `json:"dias_tolerancia_morosidad"`
-	PointsPctHardware    float64 `json:"puntos_pct_ferreteria"`
-	PointsPctGrocery     float64 `json:"puntos_pct_abarrotes"`
-	PointValueMXN        float64 `json:"valor_punto_mxn"`
-	MinPointsRedeem      float64 `json:"minimo_puntos_canje"`
-	PointsOnCreditMode   string  `json:"puntos_en_credito_modo"` // AL_COMPRAR | AL_LIQUIDAR | NO_ACUMULA
-	ReadOnlyAPIToken     string  `json:"readonly_api_token,omitempty"`
-	UpdatedAt            string  `json:"updated_at,omitempty"`
-	UpdatedBy            string  `json:"updated_by,omitempty"`
+	StoreName                 string  `json:"store_name"`
+	StoreAddress              string  `json:"store_address"`
+	StorePhone                string  `json:"store_phone"`
+	TicketFooter              string  `json:"ticket_footer"`
+	RequireSupervisorOnDelete bool    `json:"require_supervisor_on_item_delete"`
+	CardlessPenaltyMXN        float64 `json:"penalizacion_sin_tarjeta"`
+	NFCReplacementFeeMXN      float64 `json:"costo_reposicion_nfc"`
+	OverdueToleranceDays      int     `json:"dias_tolerancia_morosidad"`
+	PointsPctHardware         float64 `json:"puntos_pct_ferreteria"`
+	PointsPctGrocery          float64 `json:"puntos_pct_abarrotes"`
+	PointValueMXN             float64 `json:"valor_punto_mxn"`
+	MinPointsRedeem           float64 `json:"minimo_puntos_canje"`
+	PointsOnCreditMode        string  `json:"puntos_en_credito_modo"` // AL_COMPRAR | AL_LIQUIDAR | NO_ACUMULA
+	ReadOnlyAPIToken          string  `json:"readonly_api_token,omitempty"`
+	UpdatedAt                 string  `json:"updated_at,omitempty"`
+	UpdatedBy                 string  `json:"updated_by,omitempty"`
 }
 
 type AuditLog struct {
