@@ -52,7 +52,7 @@ func Load(dataDir string, portOverride int, connectOverride string) (*Config, er
 	cfg := &Config{
 		Port:      7420,
 		DataDir:   dataDir,
-		DBPath:    filepath.Join(dataDir, "abarrotes_el_profe.db"),
+		DBPath:    filepath.Join(dataDir, "abarrotes_pos_v1_1.db"),
 		BackupDir: backupDir,
 	}
 
@@ -60,7 +60,7 @@ func Load(dataDir string, portOverride int, connectOverride string) (*Config, er
 	if raw, err := os.ReadFile(cfgFile); err == nil {
 		_ = json.Unmarshal(raw, cfg)
 		cfg.DataDir = dataDir
-		cfg.DBPath = filepath.Join(dataDir, "abarrotes_el_profe.db")
+		cfg.DBPath = filepath.Join(dataDir, "abarrotes_pos_v1_1.db")
 		cfg.BackupDir = backupDir
 	}
 

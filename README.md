@@ -1,50 +1,58 @@
-# Abarrotes el Profe — Ecosistema POS, Inventario Multi-Unidad, Créditos NFC y Panel Administrativo
+# Abarrotes el Profe — Punto de Venta, Inventario y Créditos NFC (v1.1.0)
 
-Ecosistema modular **Offline-First en Red Local (LAN)** con **ejecutables nativos ultraligeros de escritorio (Windows y Linux)** y acceso simultáneo desde navegadores en la misma red local (cajas secundarias, tablets o dispositivos móviles).
+Aplicación de escritorio **nativa, ultraligera y 100% Offline-First en red local (LAN)** para Windows y Linux, con acceso simultáneo desde navegadores en cajas secundarias, tabletas o teléfonos.
 
-Desarrollado conforme a la **Especificación de Requisitos de Software (ERS — RUP / ISO/IEC/IEEE 29148:2018)** para **Abarrotes el Profe** (Comercio Mixto: Ferretería y Abarrotes/Tienda — Guaymas, Sonora).
+En **v1.1.0** el sistema entrega una **interfaz comercial limpia**, flujo **100% operable con teclado estilo `eleventa`** y **base de datos completamente en limpio** (sin usuarios, productos ni clientes precargados).
 
-## Instalación Rápida (PC Principal)
+## Descarga e Instalación Rápida
 
-Descarga el instalador correspondiente desde [**GitHub Releases (`v1.0.0`)**](https://github.com/migna27/abarrotes-el-profe-pos/releases/tag/v1.0.0):
+Descarga los instaladores desde [**GitHub Releases (`v1.1.0`)**](https://github.com/migna27/abarrotes-el-profe-pos/releases/tag/v1.1.0):
 
-- **Windows (Recomendado):** `AbarrotesElProfe-Setup-v1.0.0.exe` (Instalador en español con accesos directos para **Terminal POS**, **Panel Administrativo** y **Servidor LAN**).
-- **Windows Portable:** `AbarrotesElProfe-Portable-Win64-v1.0.0.zip`.
-- **Linux (Debian / Ubuntu):** `abarrotes-el-profe-pos_1.0.0_amd64.deb` (`sudo dpkg -i ...`).
+- **Windows (Recomendado):** `AbarrotesElProfe-Setup-v1.1.0.exe` (instalador en español con accesos directos).
+- **Windows Portable:** `AbarrotesElProfe-Portable-Win64-v1.1.0.zip`.
+- **Linux (Debian / Ubuntu):** `abarrotes-el-profe-pos_1.1.0_amd64.deb` (`sudo dpkg -i ...`).
 
-Consulta la guía completa de despliegue en red LAN, lectores USB HID NFC/códigos de barras y credenciales iniciales en [`docs/ARQUITECTURA_Y_MANUAL.md`](docs/ARQUITECTURA_Y_MANUAL.md).
+## Primer Arranque en Limpio
 
-## Stack Tecnológico (Ultraligero para Bajos Recursos)
+Al iniciar por primera vez se abre el **Asistente de Configuración Inicial**, donde registras:
+1. Nombre comercial del negocio, teléfono, dirección y pie de ticket.
+2. Usuario, nombre y contraseña de la cuenta principal de **Administrador** (y tarjeta NFC Maestra opcional).
 
-- **Backend / Host nativo:** Go 1.26 (`CGO_ENABLED=0`, binario estático único, < 35 MB RAM en reposo).
-- **Ventana nativa de escritorio:** Windows WebView2 (`go-webview2`) con respaldo automático a Edge/Chrome `--app`.
-- **Frontend embebido:** Vite + TypeScript + Vanilla CSS Fluent UI (**36 KB comprimidos**, cero CDNs externos, 100% offline).
-- **Base de datos centralizada:** SQLite 3 (`modernc.org/sqlite`) en modo **WAL** con mutex ACID y respaldos automáticos diarios (`VACUUM INTO`).
-- **Reportes nativos:** PDF (`go-pdf/fpdf`), Excel multi-hoja `.xlsx` (`excelize/v2`) y CSV UTF-8 BOM.
-- **Seguridad:** PINs cifrados con `bcrypt`, sesiones persistidas y RBAC estricto aislando el Panel Administrativo (`RD-02`).
+Si en cualquier momento necesitas volver al estado de fábrica, en **Administración → Configuración y Respaldos** está disponible **Reiniciar base de datos en limpio**, que solicita tu contraseña y guarda un respaldo automático `pre_reset` antes de borrar.
 
-## Ramas del Repositorio
+## Atajos de Teclado (`eleventa`)
 
-- `main` — Versión estable verificada (`v1.0.0`).
-- `chore/baseline` — Estructura base, licencia MIT y `.gitignore`.
-- `feat/core-db-auth-backups` — Esquema SQLite WAL, semilla ERS, bcrypt RBAC y respaldos automáticos.
-- `feat/pos-engine-nfc-shifts` — Catálogo multi-unidad, corte de caja ciego, cobro ágil, créditos NFC, Tarjeta Maestra y API SSE.
-- `feat/admin-reports-readonly-api` — Panel Admin aislado, reportes PDF/Excel/CSV y API-Ready solo lectura (OpenAPI 3.0).
-- `feat/fluent-ui-pos-and-admin` — Interfaces `GUI-01`..`GUI-09`, lector USB HID y Simulador NFC.
-- `feat/desktop-shell-and-installers` — Ejecutables nativos Windows/Linux, instalador NSIS `.exe`, paquete `.deb` y CI GitHub Actions.
-- `test/ers-verification-and-fixes` — Suite automatizada ERS (`go test`), verificación E2E y documentación técnica.
+| Atajo | Función |
+| --- | --- |
+| `F1` | Módulo **Ventas** |
+| `F2` | Módulo **Créditos** (Estado de cuenta, abonos, liquidación, reposición NFC) |
+| `F3` | Módulo **Productos** (`Ctrl+N` nuevo producto) |
+| `F4` | Módulo **Inventario** (`Ctrl+I` entradas, `Ctrl+O` ajustes y mermas) |
+| `CANT*CÓDIGO` + `Enter` | Agrega cantidad exacta (ej. `5*750105` o `2.5*CABLE`) |
+| `0` + `Enter` / `Ctrl+P` | **Producto Común / Venta Rápida** |
+| `%texto` + `Enter` / `F10` | **Buscador de Productos** (`↑`/`↓` + `Enter`) |
+| `INS` | Agregar **Varios** (cantidad + código) |
+| `F5` / `F6` | Cambiar / Dejar ticket en espera (multi-ticket) |
+| `F7` / `F8` | **Entradas** / **Salidas** de efectivo en caja |
+| `F9` | **Verificador de Precios** (`F1` agrega a la venta) |
+| `F11` | Alternar precio **Mayoreo** en la fila seleccionada |
+| `F12` | Abrir ventana **Cobrar** (`Alt+1..4` forma de pago, `Ctrl+Tab`, `F1` imprimir, `F2` sin imprimir, `F4` notas, `ESC` cancelar) |
+| `↑`/`↓`, `+`/`−`, `DEL` | Navegar partidas, cambiar cantidad o borrar (cuando la barra de código está vacía) |
+| `Ctrl+A` / `Ctrl+D` | Asignar cliente o tarjeta NFC / Aplicar descuento |
+
+## Stack Tecnológico
+
+- **Backend / Host nativo:** Go 1.26 (`CGO_ENABLED=0`, binario estático único).
+- **Ventana nativa:** Windows WebView2 (`go-webview2`) con respaldo automático a Edge/Chrome `--app`.
+- **Frontend embebido:** Vite + TypeScript + Vanilla CSS (**100% offline, sin CDNs**).
+- **Base de datos:** SQLite 3 (`modernc.org/sqlite`) en modo **WAL** con respaldos atómicos (`VACUUM INTO`).
+- **Reportes:** PDF (`go-pdf/fpdf`), Excel `.xlsx` (`excelize/v2`) y CSV UTF-8 BOM.
 
 ## Compilación y Pruebas desde Código Fuente
 
 ```bash
-# Ejecutar pruebas automatizadas de verificación ERS
 go test -v ./...
-
-# Compilar frontend, binarios Windows/Linux e instaladores (.exe NSIS + .deb)
 bash scripts/build-release.sh
 ```
 
-## Documentación
-
-- [`docs/ARQUITECTURA_Y_MANUAL.md`](docs/ARQUITECTURA_Y_MANUAL.md) — Arquitectura, despliegue LAN, uso de hardware USB NFC y credenciales demo.
-- [`docs/MATRIZ_TRAZABILIDAD_ERS.md`](docs/MATRIZ_TRAZABILIDAD_ERS.md) — Cobertura de `RF-01`..`RF-17`, `RD-01`..`RD-04`, `RN-01`..`RN-10` y `RNF`.
+Consulta [`docs/ARQUITECTURA_Y_MANUAL.md`](docs/ARQUITECTURA_Y_MANUAL.md) para despliegue en red LAN y configuración de hardware USB HID.

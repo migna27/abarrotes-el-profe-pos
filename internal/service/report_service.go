@@ -243,23 +243,26 @@ func (s *ReportService) ExportPDF(ctx context.Context, period, from, to string) 
 	pdf.SetAutoPageBreak(true, 16)
 	pdf.AddPage()
 
+	storeName := "Mi Negocio"
+	_ = s.database.SQL.QueryRowContext(ctx, `SELECT store_name FROM business_rules WHERE id = 1`).Scan(&storeName)
+
 	// Header banner
 	pdf.SetFillColor(0, 103, 192)
 	pdf.Rect(0, 0, 215.9, 28, "F")
 	pdf.SetTextColor(255, 255, 255)
 	pdf.SetFont("Helvetica", "B", 16)
 	pdf.SetXY(14, 7)
-	pdf.Cell(0, 8, tr("ABARROTES EL PROFE — REPORTE FINANCIERO CONSOLIDADO"))
+	pdf.Cell(0, 8, tr(strings.ToUpper(storeName)+" — REPORTE FINANCIERO CONSOLIDADO"))
 	pdf.SetFont("Helvetica", "", 9.5)
 	pdf.SetXY(14, 16)
-	pdf.Cell(0, 6, tr(fmt.Sprintf("Periodo: %s (%s a %s)  |  Generado: %s  |  Red LAN Offline-First", rep.Period, rep.From, rep.To, time.Now().Format("02/01/2006 15:04"))))
+	pdf.Cell(0, 6, tr(fmt.Sprintf("Periodo: %s (%s a %s)  |  Generado: %s  |  Red Local", rep.Period, rep.From, rep.To, time.Now().Format("02/01/2006 15:04"))))
 
 	pdf.SetTextColor(24, 34, 48)
 	pdf.SetY(35)
 
 	// KPI Summary Boxes
 	pdf.SetFont("Helvetica", "B", 11)
-	pdf.Cell(0, 7, tr("1. Resumen Ejecutivo de Flujo Real vs. Cuentas por Cobrar (RN-09)"))
+	pdf.Cell(0, 7, tr("1. Resumen Ejecutivo de Flujo Real vs. Cuentas por Cobrar"))
 	pdf.Ln(8)
 
 	kpis := []struct {
@@ -489,7 +492,7 @@ func (s *ReportService) ExportXLSX(ctx context.Context, period, from, to string)
 
 	// Sheet 4: Cortes Ciegos
 	_, _ = f.NewSheet("Cortes Ciegos")
-	setHeaders("Cortes Ciegos", []string{"Folio", "Terminal", "Cajero", "Cierre", "Fondo Inicial", "Esperado", "Contado", "Diferencia", "Estado", "Tarjeta", "Créditos", "Abonos Efectivo"})
+	setHeaders("Cortes Ciegos", []string{"Folio", "Terminal", "Cajero", "Cierre", "Fondo Inicial", "Entradas", "Salidas", "Esperado", "Contado", "Diferencia", "Estado", "Tarjeta", "Créditos", "Abonos Efectivo"})
 	for i, sh := range rep.Shifts {
 		r := i + 2
 		exp, dec, dif := 0.0, 0.0, 0.0
@@ -509,7 +512,7 @@ func (s *ReportService) ExportXLSX(ctx context.Context, period, from, to string)
 		if sh.ClosedAt != nil {
 			closed = *sh.ClosedAt
 		}
-		vals := []any{sh.Folio, sh.TerminalID, sh.UserName, closed, sh.OpeningCash, exp, dec, dif, st, sh.CardSalesTotal, sh.CreditSalesTotal, sh.CashAbonosTotal}
+		vals := []any{sh.Folio, sh.TerminalID, sh.UserName, closed, sh.OpeningCash, sh.CashEntriesTotal, sh.CashExitsTotal, exp, dec, dif, st, sh.CardSalesTotal, sh.CreditSalesTotal, sh.CashAbonosTotal}
 		for j, v := range vals {
 			cell, _ := excelize.CoordinatesToCellName(j+1, r)
 			_ = f.SetCellValue("Cortes Ciegos", cell, v)
@@ -518,10 +521,10 @@ func (s *ReportService) ExportXLSX(ctx context.Context, period, from, to string)
 
 	// Sheet 5: Inventario
 	_, _ = f.NewSheet("Inventario")
-	setHeaders("Inventario", []string{"SKU", "Producto", "Área", "Unidad", "Fraccionario", "Costo", "Precio", "Margen %", "Existencia", "Stock Mínimo", "Alerta Bajo", "Apto Crédito"})
+	setHeaders("Inventario", []string{"SKU", "Producto", "Área", "Departamento", "Unidad", "Fraccionario", "Costo", "Precio", "Mayoreo", "Margen %", "Existencia", "Stock Mínimo", "Alerta Bajo", "Apto Crédito"})
 	for i, p := range products {
 		r := i + 2
-		vals := []any{p.SKU, p.Name, p.Area, p.Unit, p.IsFractional, p.Cost, p.Price, p.MarginPct, p.Stock, p.MinStock, p.LowStock, p.CreditEligible}
+		vals := []any{p.SKU, p.Name, p.Area, p.Department, p.Unit, p.IsFractional, p.Cost, p.Price, p.WholesalePrice, p.MarginPct, p.Stock, p.MinStock, p.LowStock, p.CreditEligible}
 		for j, v := range vals {
 			cell, _ := excelize.CoordinatesToCellName(j+1, r)
 			_ = f.SetCellValue("Inventario", cell, v)

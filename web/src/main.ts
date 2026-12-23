@@ -7,10 +7,10 @@ const root = document.getElementById('app');
 if (root) {
   const path = window.location.pathname.toLowerCase();
   if (path.startsWith('/admin')) {
-    document.title = 'Abarrotes el Profe — Panel Administrativo';
+    document.title = 'Administración · Punto de Venta';
     new AdminApp(root);
   } else {
-    document.title = 'Abarrotes el Profe — Terminal POS';
+    document.title = 'Punto de Venta';
     new PosApp(root);
   }
 }

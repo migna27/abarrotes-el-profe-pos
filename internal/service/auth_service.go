@@ -20,6 +20,7 @@ var (
 	ErrUnauthorized       = errors.New("sesión requerida")
 	ErrForbidden          = errors.New("acceso denegado para este rol")
 	ErrInvalidSupervisor  = errors.New("credencial o tarjeta NFC sin privilegio de supervisor")
+	ErrAlreadyInitialized = errors.New("el sistema ya fue configurado previamente")
 )
 
 type AuthService struct {
@@ -343,7 +344,7 @@ func (s *AuthService) CreateUser(ctx context.Context, code, name, role, pin, mas
 	masterUID = domain.NormalizeUID(masterUID)
 
 	if code == "" || name == "" || len(pin) < 4 {
-		return nil, errors.New("código, nombre y PIN de al menos 4 dígitos son obligatorios")
+		return nil, errors.New("usuario, nombre y contraseña/PIN de al menos 4 caracteres son obligatorios")
 	}
 	if role != domain.RoleCashier && role != domain.RoleSupervisor && role != domain.RoleAdmin {
 		return nil, errors.New("rol inválido")
@@ -392,4 +393,148 @@ VALUES (?, 'MASTER', ?, 'ACTIVE', ?)`, masterUID, id, now); err != nil {
 		return nil, err
 	}
 	return &u, nil
+}
+
+type SetupInput struct {
+	StoreName     string `json:"store_name"`
+	StoreAddress  string `json:"store_address"`
+	StorePhone    string `json:"store_phone"`
+	TicketFooter  string `json:"ticket_footer"`
+	AdminUsername string `json:"admin_username"`
+	AdminName     string `json:"admin_name"`
+	Password      string `json:"password"`
+	MasterNFCUID  string `json:"master_nfc_uid"`
+	TerminalID    string `json:"terminal_id"`
+}
+
+// InitializeSystem performs first-run setup when zero users exist, creating the initial ADMIN user
+// and storing business details. Permanently refuses execution once initialized (409 Conflict).
+func (s *AuthService) InitializeSystem(ctx context.Context, in SetupInput) (*domain.Session, *domain.User, error) {
+	storeName := strings.TrimSpace(in.StoreName)
+	username := strings.ToUpper(strings.TrimSpace(in.AdminUsername))
+	if username == "" {
+		username = "ADMIN"
+	}
+	adminName := strings.TrimSpace(in.AdminName)
+	password := strings.TrimSpace(in.Password)
+	masterUID := domain.NormalizeUID(in.MasterNFCUID)
+	footer := strings.TrimSpace(in.TicketFooter)
+	if footer == "" {
+		footer = "¡Gracias por su compra!"
+	}
+	term := strings.ToUpper(strings.TrimSpace(in.TerminalID))
+	if term == "" {
+		term = domain.TerminalHardware
+	}
+
+	if storeName == "" {
+		return nil, nil, errors.New("el nombre del negocio es obligatorio")
+	}
+	if adminName == "" {
+		return nil, nil, errors.New("el nombre del administrador es obligatorio")
+	}
+	if len(password) < 4 {
+		return nil, nil, errors.New("la contraseña o PIN debe tener al menos 4 caracteres")
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, nil, err
+	}
+	token, err := generateToken()
+	if err != nil {
+		return nil, nil, err
+	}
+	now := time.Now()
+	nowStr := now.Format(time.RFC3339)
+	expStr := now.Add(16 * time.Hour).Format(time.RFC3339)
+
+	var u domain.User
+	var sess domain.Session
+	err = s.database.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		var existing int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&existing); err != nil {
+			return err
+		}
+		if existing > 0 {
+			return ErrAlreadyInitialized
+		}
+
+		var m any
+		if masterUID != "" {
+			m = masterUID
+		}
+		res, err := tx.ExecContext(ctx, `
+INSERT INTO users (code, name, role, pin_hash, master_nfc_uid, active, created_at)
+VALUES (?, ?, 'ADMIN', ?, ?, 1, ?)`, username, adminName, string(hash), m, nowStr)
+		if err != nil {
+			return err
+		}
+		uid, _ := res.LastInsertId()
+		if masterUID != "" {
+			if _, err := tx.ExecContext(ctx, `
+INSERT INTO nfc_cards (uid, card_type, user_id, status, issued_at)
+VALUES (?, 'MASTER', ?, 'ACTIVE', ?)`, masterUID, uid, nowStr); err != nil {
+				return err
+			}
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+UPDATE business_rules
+SET store_name = ?, store_address = ?, store_phone = ?, ticket_footer = ?, updated_at = ?, updated_by = ?
+WHERE id = 1`, storeName, strings.TrimSpace(in.StoreAddress), strings.TrimSpace(in.StorePhone), footer, nowStr, adminName); err != nil {
+			return err
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO sessions (token, user_id, role, terminal_id, created_at, expires_at)
+VALUES (?, ?, 'ADMIN', ?, ?, ?)`, token, uid, term, nowStr, expStr); err != nil {
+			return err
+		}
+
+		_, _ = tx.ExecContext(ctx, `
+INSERT INTO audit_logs (event_type, terminal_id, actor_user_id, supervisor_user_id, details, created_at)
+VALUES ('CONFIGURACION_INICIAL', ?, ?, ?, ?, ?)`,
+			term, uid, uid, fmt.Sprintf("Sistema inicializado para '%s' con administrador %s.", storeName, username), nowStr)
+
+		u = domain.User{
+			ID:        uid,
+			Code:      username,
+			Name:      adminName,
+			Role:      domain.RoleAdmin,
+			Active:    true,
+			CreatedAt: nowStr,
+		}
+		if masterUID != "" {
+			v := masterUID
+			u.MasterNFCUID = &v
+		}
+		sess = domain.Session{
+			Token:      token,
+			UserID:     uid,
+			UserCode:   username,
+			UserName:   adminName,
+			Role:       domain.RoleAdmin,
+			TerminalID: term,
+			CreatedAt:  nowStr,
+			ExpiresAt:  expStr,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return &sess, &u, nil
+}
+
+// VerifyUserPassword validates the current password/PIN of an authenticated user (used before destructive reset).
+func (s *AuthService) VerifyUserPassword(ctx context.Context, userID int64, password string) error {
+	var pinHash string
+	if err := s.database.SQL.QueryRowContext(ctx, `SELECT pin_hash FROM users WHERE id = ? AND active = 1`, userID).Scan(&pinHash); err != nil {
+		return ErrInvalidCredentials
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(pinHash), []byte(strings.TrimSpace(password))); err != nil {
+		return ErrInvalidCredentials
+	}
+	return nil
 }

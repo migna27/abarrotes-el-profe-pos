@@ -1,83 +1,64 @@
-# Arquitectura y Manual de Instalación — Abarrotes el Profe POS
+# Arquitectura y Manual de Instalación — Punto de Venta v1.1.0
 
-## 1. Justificación del Stack Tecnológico (Bajo Consumo y Alta Estabilidad)
+## 1. Stack Tecnológico (Ligero para Equipos de Bajos Recursos)
 
-Para cumplir la restricción crítica de ejecutar una **aplicación nativa ligera e instalable** en computadoras de mostrador incluso de bajos recursos (ej. procesadores Intel Celeron / 2–4 GB RAM), operando **100% sin internet en red local (LAN)** y permitiendo acceso simultáneo desde celulares o tablets, se eligió:
-
-| Capa | Tecnología | Por qué supera a Electron / stacks pesados |
+| Capa | Tecnología | Ventajas |
 | --- | --- | --- |
-| Ejecutable principal y servidor LAN | **Go 1.26** (`CGO_ENABLED=0`) | Binario único estático (~12–16 MB), arranque instantáneo (< 300 ms), ~20–35 MB RAM en reposo. |
-| Interfaz nativa de escritorio | **Windows WebView2** (`go-webview2`) con respaldo automático a Edge/Chrome `--app` | Ventana nativa de escritorio sin barra de direcciones ni pestañas, usando el motor WebView2 del sistema operativo en lugar de empaquetar Chromium (ahorra > 400 MB de RAM). |
-| Interfaz visual embebida | **Vite + TypeScript + Vanilla CSS** (Fluent UI / Windows 11) | 36 KB comprimidos (CSS + JS), **cero dependencias en tiempo de ejecución y cero CDNs externos** para operación 100% offline. |
-| Base de datos centralizada | **SQLite 3** (`modernc.org/sqlite`) en modo **WAL** + Write Mutex | Transacciones ACID reales (`RD-01`), cero instalación de MySQL/PostgreSQL, respaldos atómicos en caliente (`VACUUM INTO`). |
-| Reportes nativos | `go-pdf/fpdf` + `excelize/v2` | Generación local instantánea de PDF y libros Excel `.xlsx` multi-hoja + CSV UTF-8. |
-| Seguridad | `bcrypt` + sesiones SQLite + RBAC servidor | PINs nunca en texto plano (`RNF-05`) y bloqueo estricto de rutas administrativas para cajeros (`RD-02`). |
+| Ejecutable principal y servidor LAN | **Go 1.26** (`CGO_ENABLED=0`) | Binario único estático (~12–17 MB), arranque rápido y bajo consumo de RAM. |
+| Ventana de escritorio | **Windows WebView2** (`go-webview2`) con respaldo a Edge/Chrome `--app` | Sin empaquetar Chromium; usa el motor nativo del sistema operativo. |
+| Interfaz embebida | **Vite + TypeScript + Vanilla CSS** | Interfaz comercial de escritorio (~46 KB comprimidos), **100% offline y sin CDNs**. |
+| Base de datos centralizada | **SQLite 3** (`modernc.org/sqlite`, modo **WAL**) | Transacciones ACID, cero instalación de servidores externos, respaldos `VACUUM INTO`. |
+| Reportes | `go-pdf/fpdf` + `excelize/v2` | Generación local de PDF, Excel multi-hoja `.xlsx` y CSV UTF-8 BOM. |
+| Seguridad | `bcrypt` + sesiones SQLite + RBAC servidor | Contraseñas/PINs cifrados y aislamiento estricto del panel de Administración. |
 
-## 2. Diagrama de Despliegue en Red Local (LAN)
+## 2. Arranque en Limpio (v1.1.0)
 
-```text
-  [PC Principal — Mostrador 1 / Ferretería]
-  ├─ Ejecutable: AbarrotesElProfe-POS.exe (inicia servidor LAN en :7420 + SQLite WAL)
-  ├─ Ejecutable: AbarrotesElProfe-Admin.exe (reutiliza :7420 local automáticamente)
-  ├─ Lector NFC USB (HID) + Lector de Código de Barras USB + Impresora Térmica 80mm
-  └─ Respaldos automáticos diarios: %LOCALAPPDATA%\AbarrotesElProfe\backups\
+La versión `1.1.0` utiliza una base de datos limpia (`abarrotes_pos_v1_1.db`) sin usuarios, productos, clientes ni ventas precargadas.
 
-  [PC Secundaria — Mostrador 2 / Abarrotes]
-  └─ AbarrotesElProfe-POS.exe --connect http://192.168.1.XX:7420
-     (o en navegador: http://192.168.1.XX:7420/pos)
+1. Al abrir **Terminal POS** o **Panel Administrativo** por primera vez aparece el **Asistente de Configuración Inicial**.
+2. Captura los datos de tu negocio (nombre comercial, teléfono, dirección y pie de ticket) y crea la cuenta principal de **Administrador** (usuario, nombre, contraseña/PIN de al menos 4 caracteres y tarjeta NFC Maestra opcional).
+3. Al iniciar sesión en caja, el sistema solicita el **Efectivo inicial en caja** (`Enter` abre el turno directamente en `F1 Ventas`).
+4. Para reiniciar todo a cero en el futuro: **Administración → Configuración y Respaldos → Reiniciar base de datos en limpio** (requiere contraseña de Administrador y genera automáticamente un respaldo `pre_reset`).
 
-  [Celulares / Tablets del Propietario en el mismo Wi-Fi]
-  └─ Navegador: http://192.168.1.XX:7420/admin  (o /pos)
-```
+## 3. Instalación en Windows y Linux
 
-## 3. Instalación en Windows (PC Principal)
+- **Windows:** ejecuta `AbarrotesElProfe-Setup-v1.1.0.exe` (o usa `AbarrotesElProfe-Portable-Win64-v1.1.0.zip`). Permite el acceso en el Firewall de Windows (Redes privadas) para compartir el puerto `7420` con cajas secundarias o teléfonos en el mismo Wi-Fi.
+- **Linux (Debian / Ubuntu):**
+  ```bash
+  sudo dpkg -i abarrotes-el-profe-pos_1.1.0_amd64.deb
+  abarrotes-pos --headless --port 7420
+  ```
+- **Segunda computadora (red LAN):**
+  ```powershell
+  AbarrotesElProfe-POS.exe --connect http://192.168.1.XX:7420
+  ```
+  (También accesible desde navegador en `http://192.168.1.XX:7420/pos` o `/admin`).
 
-1. Descarga **`AbarrotesElProfe-Setup-v1.0.0.exe`** desde la sección **Releases** de GitHub (o usa el paquete portátil `AbarrotesElProfe-Portable-Win64-v1.0.0.zip`).
-2. Ejecuta el instalador en español y sigue el asistente. Creará accesos directos en el Escritorio y Menú Inicio para:
-   - **Terminal POS (Mostrador)** (`AbarrotesElProfe-POS.exe`)
-   - **Panel Administrativo (Gerencia)** (`AbarrotesElProfe-Admin.exe`)
-   - **Servidor LAN (Sin Ventana)** (`AbarrotesElProfe-Server.exe`)
-3. Si Windows Defender Firewall pregunta por acceso en **Redes privadas**, permite el acceso para que la Terminal 2, celulares o tablets en el mismo Wi-Fi se conecten al puerto `7420`.
-4. **Conectar la segunda computadora (Terminal 2: Abarrotes):**
-   - Consulta la IP local mostrada en **Panel Administrativo → Reglas y Respaldos → Conexión en Red Local (LAN)** (por ejemplo `http://192.168.1.50:7420/pos`).
-   - En la segunda PC puedes abrir esa URL en el navegador, o ejecutar:
-     ```powershell
-     AbarrotesElProfe-POS.exe --connect http://192.168.1.50:7420
-     ```
+## 4. Flujo de Teclado y Atajos (`eleventa`)
 
-## 4. Instalación en Linux (Debian / Ubuntu)
+| Atajo | Módulo / Acción |
+| --- | --- |
+| `F1` | **Ventas** |
+| `F2` | **Créditos** (Estado de cuenta, abonos, liquidación, impresión y reposición NFC) |
+| `F3` | **Productos** (`Ctrl+N` nuevo producto para Administrador) |
+| `F4` | **Inventario** (`Ctrl+I` entradas, `Ctrl+O` ajustes/mermas, Kardex) |
+| `CANT*CÓDIGO` + `Enter` | Agrega cantidad exacta sin ventana emergente (ej. `5*750105` o `2.5*CABLE`) |
+| `0` + `Enter` / `Ctrl+P` | **Producto Común** (venta rápida fuera de catálogo) |
+| `%texto` + `Enter` / `F10` | **Buscador de Productos** (`↑`/`↓` + `Enter`) |
+| `INS` | **Varios** (cantidad + código) |
+| `F5` / `F6` | Cambiar pestaña / Dejar ticket en espera |
+| `F7` / `F8` | **Entradas** / **Salidas** de efectivo (integrados en el corte ciego) |
+| `F9` | **Verificador de Precios** (`F1` o `Enter` agrega a la venta) |
+| `F11` | Alternar precio **Mayoreo** en la partida seleccionada |
+| `F12` | Abrir ventana **Cobrar** (`Alt+1..4` forma de pago, `Ctrl+Tab`, `F1` cobrar e imprimir, `F2` cobrar sin imprimir, `F4` notas del ticket, `ESC` cancelar) |
+| `↑`/`↓`, `+`/`−`, `DEL` | Navegar tabla, ajustar cantidad o eliminar partida (cuando el campo de código está vacío) |
+| `Ctrl+A` / `Ctrl+D` | Asignar cliente o tarjeta NFC / Aplicar descuento |
 
-```bash
-sudo dpkg -i abarrotes-el-profe-pos_1.0.0_amd64.deb
-# Luego abre desde el menú de aplicaciones o terminal:
-abarrotes-pos
-abarrotes-admin
-# Modo servidor sin ventana gráfica:
-abarrotes-pos --headless --port 7420
-```
+## 5. Hardware USB HID (Código de Barras y Lector NFC)
 
-## 5. Configuración de Lector NFC USB y Código de Barras
+Los lectores USB HID (emulación de teclado) funcionan sin drivers adicionales. El sistema detecta ráfagas rápidas terminadas en `Enter` y distingue automáticamente entre códigos de barras/SKU y UIDs de tarjetas NFC (`04XX-XXXX`, `MASTER-XX`).
 
-- Los lectores **USB HID (emulación de teclado)** funcionan **plug-and-play sin instalar drivers**: al acercar una tarjeta NFC (MIFARE/NTAG) o escanear un código de barras, el lector envía los caracteres seguidos de `Enter`. El sistema detecta ráfagas rápidas (`< 65 ms` entre teclas) en cualquier pantalla de `/pos` y enruta automáticamente:
-  - Formato UID (`04A1-88B2`, `MASTER-99`, etc.) → consulta `POST /api/v1/nfc/lookup`.
-  - SKU o código de barras → agrega el producto directo al ticket activo.
-- Para pruebas sin hardware físico, presiona **`F10`** o usa el panel derecho **Simulador Lector NFC USB**.
+## 6. Respaldos y API Solo Lectura
 
-## 6. Credenciales Demo Iniciales (Semilla ERS)
-
-| Código | Nombre | Rol | PIN | Tarjeta NFC Maestra |
-| --- | --- | --- | --- | --- |
-| `CAJ-01` | Ana López | Cajero | `1234` | — |
-| `CAJ-02` | Luis Torres | Cajero | `4321` | — |
-| `CAJ-03` | Sofía Navarro | Cajero | `2580` | — |
-| `SUP-01` | Diego Castillo | Supervisor | `9012` | `MASTER-02` |
-| `ADM-01` | Francisco Javier García | Administrador | `2026` | `MASTER-99` |
-
-**Tarjetas NFC demo:** `04A1-88B2` (Carlos Méndez — al corriente), `04F9-12C0` (Roberto Díaz — moroso > 15d), `MASTER-99` (Tarjeta Maestra Supervisor), `0488-DAM2` (Tarjeta revocada).
-
-> **Seguridad:** Antes de operar en producción real, crea tus usuarios definitivos con PINs propios desde **Panel Administrativo → Reglas y Respaldos → Operadores y Usuarios**.
-
-## 7. Respaldos y API-Ready Solo Lectura
-
-- **Respaldos automáticos (`RNF-04`):** Al iniciar y cada 6 horas, el sistema crea una copia consistente `VACUUM INTO` en `<CarpetaDatos>/backups/` manteniendo los últimos 30 respaldos.
-- **API-Ready (`RF-17` / `RN-10`):** Especificación OpenAPI 3.0 en `GET /api/readonly/v1/openapi.json`. Cualquier método de escritura (`POST`, `PUT`, `PATCH`, `DELETE`) es rechazado con `405 Method Not Allowed`. Token inicial editable/rotable desde el Panel Administrativo.
+- **Respaldos automáticos:** `VACUUM INTO` al iniciar y cada 6 horas en `<CarpetaDatos>/backups/`.
+- **API Solo Lectura:** especificación OpenAPI en `GET /api/readonly/v1/openapi.json` (requiere header `X-API-Token`, rechaza métodos de escritura con `405`).

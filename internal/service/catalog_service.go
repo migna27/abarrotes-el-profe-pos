@@ -29,7 +29,7 @@ func calcMargin(cost, price float64) float64 {
 
 func (s *CatalogService) ListProducts(ctx context.Context, area, query string, lowStockOnly bool, includeInactive bool) ([]domain.Product, error) {
 	sqlStr := `
-SELECT id, sku, barcode, name, area, unit, is_fractional, cost, price, stock, min_stock, credit_eligible, active, updated_at
+SELECT id, sku, barcode, name, area, department, unit, is_fractional, cost, price, wholesale_price, stock, min_stock, credit_eligible, active, updated_at
 FROM products WHERE 1=1`
 	var args []any
 
@@ -44,8 +44,8 @@ FROM products WHERE 1=1`
 	q := strings.TrimSpace(query)
 	if q != "" {
 		like := "%" + strings.ToLower(q) + "%"
-		sqlStr += ` AND (LOWER(sku) LIKE ? OR LOWER(name) LIKE ? OR LOWER(barcode) LIKE ?)`
-		args = append(args, like, like, like)
+		sqlStr += ` AND (LOWER(sku) LIKE ? OR LOWER(name) LIKE ? OR LOWER(barcode) LIKE ? OR LOWER(department) LIKE ?)`
+		args = append(args, like, like, like, like)
 	}
 	if lowStockOnly {
 		sqlStr += ` AND stock <= min_stock`
@@ -62,7 +62,7 @@ FROM products WHERE 1=1`
 	for rows.Next() {
 		var p domain.Product
 		var frac, cred, active int
-		if err := rows.Scan(&p.ID, &p.SKU, &p.Barcode, &p.Name, &p.Area, &p.Unit, &frac, &p.Cost, &p.Price, &p.Stock, &p.MinStock, &cred, &active, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.SKU, &p.Barcode, &p.Name, &p.Area, &p.Department, &p.Unit, &frac, &p.Cost, &p.Price, &p.WholesalePrice, &p.Stock, &p.MinStock, &cred, &active, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
 		p.IsFractional = frac == 1
@@ -72,6 +72,7 @@ FROM products WHERE 1=1`
 		p.MinStock = domain.RoundQty(p.MinStock)
 		p.Cost = domain.RoundCents(p.Cost)
 		p.Price = domain.RoundCents(p.Price)
+		p.WholesalePrice = domain.RoundCents(p.WholesalePrice)
 		p.MarginPct = calcMargin(p.Cost, p.Price)
 		p.LowStock = p.Stock <= p.MinStock
 		out = append(out, p)
@@ -83,15 +84,46 @@ func (s *CatalogService) GetByID(ctx context.Context, id int64) (*domain.Product
 	var p domain.Product
 	var frac, cred, active int
 	err := s.database.SQL.QueryRowContext(ctx, `
-SELECT id, sku, barcode, name, area, unit, is_fractional, cost, price, stock, min_stock, credit_eligible, active, updated_at
+SELECT id, sku, barcode, name, area, department, unit, is_fractional, cost, price, wholesale_price, stock, min_stock, credit_eligible, active, updated_at
 FROM products WHERE id = ?`, id).
-		Scan(&p.ID, &p.SKU, &p.Barcode, &p.Name, &p.Area, &p.Unit, &frac, &p.Cost, &p.Price, &p.Stock, &p.MinStock, &cred, &active, &p.UpdatedAt)
+		Scan(&p.ID, &p.SKU, &p.Barcode, &p.Name, &p.Area, &p.Department, &p.Unit, &frac, &p.Cost, &p.Price, &p.WholesalePrice, &p.Stock, &p.MinStock, &cred, &active, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
 	p.IsFractional = frac == 1
 	p.CreditEligible = cred == 1
 	p.Active = active == 1
+	p.WholesalePrice = domain.RoundCents(p.WholesalePrice)
+	p.MarginPct = calcMargin(p.Cost, p.Price)
+	p.LowStock = p.Stock <= p.MinStock
+	return &p, nil
+}
+
+// LookupByCode matches an exact SKU or barcode for fast eleventa keyboard/scanner entry.
+func (s *CatalogService) LookupByCode(ctx context.Context, code string) (*domain.Product, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return nil, sql.ErrNoRows
+	}
+	var p domain.Product
+	var frac, cred, active int
+	err := s.database.SQL.QueryRowContext(ctx, `
+SELECT id, sku, barcode, name, area, department, unit, is_fractional, cost, price, wholesale_price, stock, min_stock, credit_eligible, active, updated_at
+FROM products
+WHERE active = 1 AND (UPPER(sku) = UPPER(?) OR (barcode != '' AND barcode = ?))
+LIMIT 1`, code, code).
+		Scan(&p.ID, &p.SKU, &p.Barcode, &p.Name, &p.Area, &p.Department, &p.Unit, &frac, &p.Cost, &p.Price, &p.WholesalePrice, &p.Stock, &p.MinStock, &cred, &active, &p.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	p.IsFractional = frac == 1
+	p.CreditEligible = cred == 1
+	p.Active = active == 1
+	p.Stock = domain.RoundQty(p.Stock)
+	p.MinStock = domain.RoundQty(p.MinStock)
+	p.Cost = domain.RoundCents(p.Cost)
+	p.Price = domain.RoundCents(p.Price)
+	p.WholesalePrice = domain.RoundCents(p.WholesalePrice)
 	p.MarginPct = calcMargin(p.Cost, p.Price)
 	p.LowStock = p.Stock <= p.MinStock
 	return &p, nil
@@ -102,10 +134,12 @@ type ProductInput struct {
 	Barcode        string  `json:"barcode"`
 	Name           string  `json:"name"`
 	Area           string  `json:"area"`
+	Department     string  `json:"department"`
 	Unit           string  `json:"unit"`
 	IsFractional   bool    `json:"is_fractional"`
 	Cost           float64 `json:"cost"`
 	Price          float64 `json:"price"`
+	WholesalePrice float64 `json:"wholesale_price"`
 	Stock          float64 `json:"stock"`
 	MinStock       float64 `json:"min_stock"`
 	CreditEligible bool    `json:"credit_eligible"`
@@ -117,15 +151,16 @@ func validateProductInput(in *ProductInput) error {
 	in.Barcode = strings.TrimSpace(in.Barcode)
 	in.Name = strings.TrimSpace(in.Name)
 	in.Area = strings.ToUpper(strings.TrimSpace(in.Area))
+	in.Department = strings.TrimSpace(in.Department)
 	in.Unit = strings.TrimSpace(in.Unit)
 
 	if in.SKU == "" || in.Name == "" || in.Unit == "" {
-		return errors.New("SKU, nombre y unidad de medida son obligatorios")
+		return errors.New("código/SKU, descripción y unidad de medida son obligatorios")
 	}
 	if in.Area != domain.AreaHardware && in.Area != domain.AreaGrocery {
 		return errors.New("el área debe ser FERRETERIA o ABARROTES")
 	}
-	if in.Cost < 0 || in.Price < 0 || in.MinStock < 0 || in.Stock < 0 {
+	if in.Cost < 0 || in.Price < 0 || in.WholesalePrice < 0 || in.MinStock < 0 || in.Stock < 0 {
 		return errors.New("costos, precios y existencias no pueden ser negativos")
 	}
 	if in.Price == 0 {
@@ -133,6 +168,7 @@ func validateProductInput(in *ProductInput) error {
 	}
 	in.Cost = domain.RoundCents(in.Cost)
 	in.Price = domain.RoundCents(in.Price)
+	in.WholesalePrice = domain.RoundCents(in.WholesalePrice)
 	in.Stock = domain.RoundQty(in.Stock)
 	in.MinStock = domain.RoundQty(in.MinStock)
 	return nil
@@ -154,11 +190,11 @@ func (s *CatalogService) CreateProduct(ctx context.Context, in ProductInput, use
 			cred = 1
 		}
 		res, err := tx.ExecContext(ctx, `
-INSERT INTO products (sku, barcode, name, area, unit, is_fractional, cost, price, stock, min_stock, credit_eligible, active, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-			in.SKU, in.Barcode, in.Name, in.Area, in.Unit, frac, in.Cost, in.Price, in.Stock, in.MinStock, cred, now)
+INSERT INTO products (sku, barcode, name, area, department, unit, is_fractional, cost, price, wholesale_price, stock, min_stock, credit_eligible, active, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+			in.SKU, in.Barcode, in.Name, in.Area, in.Department, in.Unit, frac, in.Cost, in.Price, in.WholesalePrice, in.Stock, in.MinStock, cred, now)
 		if err != nil {
-			return fmt.Errorf("no se pudo crear el producto (¿SKU duplicado?): %w", err)
+			return fmt.Errorf("no se pudo crear el producto (¿código duplicado?): %w", err)
 		}
 		id, _ = res.LastInsertId()
 		if in.Stock > 0 {
@@ -197,10 +233,10 @@ func (s *CatalogService) UpdateProduct(ctx context.Context, id int64, in Product
 		}
 		res, err := tx.ExecContext(ctx, `
 UPDATE products
-SET sku = ?, barcode = ?, name = ?, area = ?, unit = ?, is_fractional = ?,
-    cost = ?, price = ?, min_stock = ?, credit_eligible = ?, active = ?, updated_at = ?
+SET sku = ?, barcode = ?, name = ?, area = ?, department = ?, unit = ?, is_fractional = ?,
+    cost = ?, price = ?, wholesale_price = ?, min_stock = ?, credit_eligible = ?, active = ?, updated_at = ?
 WHERE id = ?`,
-			in.SKU, in.Barcode, in.Name, in.Area, in.Unit, frac, in.Cost, in.Price, in.MinStock, cred, active, now, id)
+			in.SKU, in.Barcode, in.Name, in.Area, in.Department, in.Unit, frac, in.Cost, in.Price, in.WholesalePrice, in.MinStock, cred, active, now, id)
 		if err != nil {
 			return fmt.Errorf("no se pudo actualizar el producto: %w", err)
 		}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 	"strconv"
@@ -10,6 +11,10 @@ import (
 )
 
 func (s *Server) registerPOSRoutes(mux *http.ServeMux) {
+	// First-Run Setup (clean installation wizard)
+	mux.HandleFunc("GET /api/v1/setup/status", s.handleSetupStatus)
+	mux.HandleFunc("POST /api/v1/setup/initialize", s.handleSetupInitialize)
+
 	// Public login bootstrap (returns non-sensitive operator names/codes only)
 	mux.HandleFunc("GET /api/v1/auth/operators", s.handleListOperators)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
@@ -19,26 +24,59 @@ func (s *Server) registerPOSRoutes(mux *http.ServeMux) {
 	// Public-to-POS live rules (hides readonly_api_token for non-admin)
 	mux.HandleFunc("GET /api/v1/pos/rules", s.requireAuth(s.handlePOSRules))
 
-	// Shifts & Blind Closeout (RF-02, RF-03, RN-08)
+	// Shifts, Cash Movements (F7/F8) & Blind Closeout
 	mux.HandleFunc("POST /api/v1/shifts/open", s.requireAuth(s.handleOpenShift))
 	mux.HandleFunc("GET /api/v1/shifts/current", s.requireAuth(s.handleCurrentShift))
 	mux.HandleFunc("GET /api/v1/shifts/history", s.requireAuth(s.handleShiftHistory))
 	mux.HandleFunc("POST /api/v1/shifts/{id}/close", s.requireAuth(s.handleCloseShift))
+	mux.HandleFunc("GET /api/v1/shifts/cash-movements", s.requireAuth(s.handleListCashMovements))
+	mux.HandleFunc("POST /api/v1/shifts/cash-movements", s.requireAuth(s.handleCreateCashMovement))
 
-	// Catalog & Sales (RF-04, RF-05, RF-06, RF-11, RF-13)
+	// Catalog & Sales
 	mux.HandleFunc("GET /api/v1/pos/products", s.requireAuth(s.handlePOSProducts))
+	mux.HandleFunc("GET /api/v1/pos/products/lookup", s.requireAuth(s.handlePOSProductLookup))
+	mux.HandleFunc("GET /api/v1/pos/sales", s.requireAuth(s.handleListPOSSales))
 	mux.HandleFunc("POST /api/v1/pos/sales", s.requireAuth(s.handleCreateSale))
 	mux.HandleFunc("GET /api/v1/pos/sales/{id}", s.requireAuth(s.handleGetSale))
 	mux.HandleFunc("POST /api/v1/pos/sales/{id}/cancel", s.requireAuth(s.handleCancelSale))
 	mux.HandleFunc("POST /api/v1/pos/supervisor/authorize", s.requireAuth(s.handleSupervisorAuthorize))
 
-	// NFC, Customers, Abonos & Card Replacement (RF-07..RF-12)
+	// NFC, Customers, Statements, Abonos & Card Replacement
 	mux.HandleFunc("POST /api/v1/nfc/lookup", s.requireAuth(s.handleNFCLookup))
 	mux.HandleFunc("GET /api/v1/pos/customers", s.requireAuth(s.handlePOSCustomers))
+	mux.HandleFunc("GET /api/v1/pos/customers/{id}/statement", s.requireAuth(s.handleCustomerStatement))
 	mux.HandleFunc("GET /api/v1/pos/abonos", s.requireAuth(s.handleListAbonos))
 	mux.HandleFunc("POST /api/v1/pos/abonos", s.requireAuth(s.handleCreateAbono))
 	mux.HandleFunc("POST /api/v1/pos/nfc/replace", s.requireAuth(s.handlePOSReplaceCard))
 	mux.HandleFunc("GET /api/v1/pos/nfc/revoked", s.requireAuth(s.handleListRevokedCards))
+}
+
+func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
+	status, err := s.db.SetupStatus(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handleSetupInitialize(w http.ResponseWriter, r *http.Request) {
+	var in service.SetupInput
+	if err := readJSONLenient(r, &in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "solicitud JSON inválida"})
+		return
+	}
+	sess, user, err := s.auth.InitializeSystem(r.Context(), in)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, service.ErrAlreadyInitialized) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	s.sse.Broadcast("system_initialized", map[string]any{"store_name": in.StoreName})
+	writeJSON(w, http.StatusCreated, map[string]any{"session": sess, "user": user})
 }
 
 func (s *Server) handleListOperators(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +156,7 @@ func (s *Server) handleOpenShift(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCurrentShift(w http.ResponseWriter, r *http.Request) {
 	sess := getSession(r)
-	// Strictly hide expected cash in POS regardless of query parameters (RN-08).
+	// Strictly hide expected cash in POS regardless of query parameters.
 	shift, err := s.shifts.GetCurrentShift(r.Context(), sess.TerminalID, sess.UserID, false)
 	if err != nil {
 		if errors.Is(err, service.ErrNoActiveShift) {
@@ -138,6 +176,46 @@ func (s *Server) handleShiftHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"shifts": shifts})
+}
+
+func (s *Server) handleListCashMovements(w http.ResponseWriter, r *http.Request) {
+	sess := getSession(r)
+	if sess.ShiftID == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"movements": []domain.CashMovement{}})
+		return
+	}
+	movs, err := s.shifts.ListCashMovements(r.Context(), *sess.ShiftID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if movs == nil {
+		movs = []domain.CashMovement{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"movements": movs})
+}
+
+func (s *Server) handleCreateCashMovement(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Type   string  `json:"type"`
+		Amount float64 `json:"amount"`
+		Reason string  `json:"reason"`
+	}
+	if err := readJSONLenient(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "solicitud JSON inválida"})
+		return
+	}
+	cm, err := s.shifts.RegisterCashMovement(r.Context(), getSession(r), body.Type, body.Amount, body.Reason)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, service.ErrNoActiveShift) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	s.sse.Broadcast("cash_movement", map[string]any{"type": cm.Type, "amount": cm.Amount})
+	writeJSON(w, http.StatusCreated, cm)
 }
 
 func (s *Server) handleCloseShift(w http.ResponseWriter, r *http.Request) {
@@ -173,7 +251,6 @@ func (s *Server) handlePOSProducts(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	// Strip wholesale cost and margin from POS cashier responses (RD-02 executive isolation).
 	sess := getSession(r)
 	if sess.Role != domain.RoleAdmin {
 		for i := range products {
@@ -181,7 +258,43 @@ func (s *Server) handlePOSProducts(w http.ResponseWriter, r *http.Request) {
 			products[i].MarginPct = 0
 		}
 	}
+	if products == nil {
+		products = []domain.Product{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"products": products})
+}
+
+func (s *Server) handlePOSProductLookup(w http.ResponseWriter, r *http.Request) {
+	code := r.URL.Query().Get("code")
+	prod, err := s.catalog.LookupByCode(r.Context(), code)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "producto no encontrado"})
+		return
+	}
+	if getSession(r).Role != domain.RoleAdmin {
+		prod.Cost = 0
+		prod.MarginPct = 0
+	}
+	writeJSON(w, http.StatusOK, prod)
+}
+
+func (s *Server) handleListPOSSales(w http.ResponseWriter, r *http.Request) {
+	sess := getSession(r)
+	var shiftID int64
+	if r.URL.Query().Get("shift") == "current" && sess.ShiftID != nil {
+		shiftID = *sess.ShiftID
+	}
+	term := r.URL.Query().Get("terminal")
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	sales, err := s.pos.ListSalesForPOS(r.Context(), shiftID, term, limit, sess.Role == domain.RoleAdmin)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if sales == nil {
+		sales = []domain.Sale{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sales": sales})
 }
 
 func (s *Server) handleCreateSale(w http.ResponseWriter, r *http.Request) {
@@ -215,6 +328,11 @@ func (s *Server) handleGetSale(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "venta no encontrada"})
 		return
+	}
+	if getSession(r).Role != domain.RoleAdmin {
+		for i := range sale.Items {
+			sale.Items[i].UnitCost = 0
+		}
 	}
 	writeJSON(w, http.StatusOK, sale)
 }
@@ -303,7 +421,28 @@ func (s *Server) handlePOSCustomers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	if customers == nil {
+		customers = []domain.Customer{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"customers": customers})
+}
+
+func (s *Server) handleCustomerStatement(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ID de cliente inválido"})
+		return
+	}
+	st, err := s.credits.GetCustomerStatement(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "cliente no encontrado"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) handleListAbonos(w http.ResponseWriter, r *http.Request) {
